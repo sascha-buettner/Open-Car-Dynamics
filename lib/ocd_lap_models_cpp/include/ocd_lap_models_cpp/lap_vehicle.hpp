@@ -6,6 +6,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "ocd_lap_models_cpp/mf62.hpp"
 #include "ocd_point_mass_model_cpp/point_mass_diamond.hpp"
@@ -81,6 +82,109 @@ struct LapVehicleParams
 enum class Fidelity { kSingleTrack, kDoubleTrack };
 enum class Braking { kStaticBias, kPerWheel };
 
+/// Wheel loads, slip angles and MF6.2 forces of the quasi-static wheels and their sums at the CoG.
+template <class T>
+struct WheelForceSums
+{
+  T Fx_sum{0.0}, Fy_sum{0.0}, Mz{0.0};  // tire forces minus rolling resistance (body frame), yaw moment
+  T F_drag{0.0}, F_L{0.0};              // drag, total downforce
+  T tire_row[4]{};                      // tire Fx per slip variable (per axle or wheel)
+  T alpha_row[4]{};                     // 100 (alpha_max^2 - alpha^2) per slip variable
+};
+
+/// Wheel quantities (for analysis): loads, slip angles, slips, camber, tire-frame forces.
+struct Wheels
+{
+  std::array<double, 4> Fz{}, alpha{}, kappa{}, gamma{}, Fx{}, Fy{};
+};
+
+/// The forces of the four quasi-static wheels at body velocities (vx, vy) of the CoG, yaw rate r,
+/// steering angle delta, slips kap (per axle: single track, per wheel: double track) and the
+/// specific forces (ax_lt, ay_lt) of the quasi-static loads, camber and steering kinematics, with
+/// the normal gravity g_n. Single track: both wheels of an axle at the axle's mean angle, no track
+/// width (no yaw moment from the left / right difference).
+template <bool kDouble, class T>
+WheelForceSums<T> wheel_forces(
+  const LapVehicleParams & p, const T & vx, const T & vy, const T & r, const T & delta, const T * kap,
+  const T & ax_lt, const T & ay_lt, double g_n, Wheels * wheels = nullptr)
+{
+  using std::atan;
+  using std::cos;
+  using std::sin;
+  const double b = p.L - p.a;
+  WheelForceSums<T> out;
+    // drag, quasi-static wheel loads (with the total downforce for the machine row)
+    const T vx2 = square(vx);
+    out.F_drag = 0.5 * p.rho * p.CDA * vx2;
+    const T ax_g = ax_lt * (p.m / kGravity);
+    T Fz[4];
+    for (int i = 0; i < 4; ++i) {
+      const int ax_i = i / 2;
+      const double s_i = i % 2 == 0 ? 1.0 : -1.0, d_i = (i == 0 || i == 3) ? 1.0 : -1.0;
+      const T aero = p.a0[ax_i] + p.a1[ax_i] * ax_lt + p.a2[ax_i] * vx2 / 1000.0 +
+                     p.a3[ax_i] * square(ay_lt) / 100.0;
+      out.F_L += 0.5 * vx2 * aero;
+      Fz[i] = p.c_static[i] * (g_n / kGravity) + 0.5 * vx2 * (aero + s_i * p.y_asym[ax_i]) +
+              (ax_i == 0 ? -0.5 : 0.5) * p.m * ax_lt * p.kx -
+              s_i * p.m * ay_lt *
+                (p.k_lat[ax_i] + p.k_lat_v[ax_i] * vx2 / 1000.0 + p.k_lat_2[ax_i] * square(ay_lt) / 100.0) +
+              d_i * (p.w1 * delta + p.w3 * delta * square(delta)) + p.q_ay2[ax_i] * square(ay_lt) -
+              s_i * p.x_axay[ax_i] * ax_g * ay_lt;
+    }
+
+    // wheel positions (FL, FR, RL, RR); road wheel angles and camber from the fits. Single track:
+    // both wheels of an axle at the axle's mean angle (toe and Ackermann cancel), no track width.
+    const double xw[4] = {p.a, p.a, -b, -b};
+    const double yw[4] = {kDouble ? 0.5 * p.T_f : 0.0, kDouble ? -0.5 * p.T_f : 0.0,
+                          kDouble ? 0.5 * p.T_r : 0.0, kDouble ? -0.5 * p.T_r : 0.0};
+    const T d2 = square(delta), d3 = d2 * delta;
+    T dw[4];
+    for (int i = 0; i < 4; ++i) {
+      const auto & c = p.steer[i];
+      dw[i] = c[0] + c[1] * delta + c[2] * d2 + c[3] * d3;
+    }
+    if constexpr (!kDouble) {
+      dw[0] = dw[1] = 0.5 * (dw[0] + dw[1]);
+      dw[2] = dw[3] = 0.5 * (dw[2] + dw[3]);
+    }
+    const T ay2 = square(ay_lt);
+    const T feat[LapVehicleParams::kCamberTerms] = {T(1.0), ay_lt, ay2, ay2 * ay_lt, ax_lt, vx2, ay_lt * vx2,
+                                                    delta, d2};
+
+    for (int i = 0; i < 4; ++i) {
+      const T cd = cos(dw[i]), sd = sin(dw[i]);
+      const T vwx = vx - r * yw[i], vwy = vy + r * xw[i];
+      const T vtx = cd * vwx + sd * vwy, vty = -sd * vwx + cd * vwy;
+      const T alpha = -atan(vty / vtx);
+      const bool right = i % 2 == 1;
+      const T kappa = kDouble ? kap[i] : kap[i / 2];
+      T gamma(0.0);
+      for (int f = 0; f < LapVehicleParams::kCamberTerms; ++f)
+        if (p.camber[i][f] != 0.0) gamma += p.camber[i][f] * feat[f];
+      T fx, fy;
+      mf62_eval(i < 2 ? p.tire_f : p.tire_r, Fz[i], right ? -alpha : alpha, kappa, gamma,
+                i < 2 ? p.dp_f : p.dp_r, fx, fy);
+      if (right) fy = -fy;
+      const T Fxb = cd * fx - sd * fy, Fyb = sd * fx + cd * fy;
+      out.Fx_sum += Fxb - p.c_rr * Fz[i];
+      out.Fy_sum += Fyb;
+      out.Mz += xw[i] * Fyb - yw[i] * Fxb;
+      if (kDouble || !right) out.alpha_row[kDouble ? i : i / 2] = 100.0 * (square(p.alpha_max) - square(alpha));
+      if (kDouble)
+        out.tire_row[i] = fx;
+      else if (right)
+        out.tire_row[i / 2] += fx;
+      else
+        out.tire_row[i / 2] = fx;
+      if (wheels) {
+        wheels->Fz[i] = value(Fz[i]), wheels->alpha[i] = value(alpha);
+        wheels->kappa[i] = value(kappa), wheels->gamma[i] = value(gamma);
+        wheels->Fx[i] = value(fx), wheels->Fy[i] = value(fy);
+      }
+    }
+  return out;
+}
+
 /// Lap-time vehicle in the curvilinear frame of the track, s as the independent variable:
 ///
 ///   x = (vx, vy, r, n, xi, delta, D, B_1..nb)      body velocities at the CoG, yaw rate, lateral
@@ -133,11 +237,49 @@ public:
     for (int i = 0; i < nk; ++i) ub[kRowAlpha + i] = 1e20;
   }
 
-  /// Wheel quantities (for analysis): loads, slip angles, slips, tire-frame forces.
-  struct Wheels
+  using Wheels = lap_models::Wheels;
+
+  /// Names of x then u (warm-start channels).
+  static std::vector<std::string> channels()
   {
-    std::array<double, 4> Fz{}, alpha{}, kappa{}, gamma{}, Fx{}, Fy{};
-  };
+    std::vector<std::string> x = {"vx", "vy", "r", "n", "xi", "delta", "D"};
+    std::vector<std::string> u = {"steer_rate", "D_cmd"};
+    const char * wheels[4] = {"FL", "FR", "RL", "RR"};
+    if constexpr (kPerWheel) {
+      for (auto w : wheels) x.push_back(std::string("B_") + w);
+      for (auto w : wheels) u.push_back(std::string("B_cmd_") + w);
+    } else {
+      x.push_back("B");
+      u.push_back("B_cmd");
+    }
+    if constexpr (kDouble)
+      for (auto w : wheels) u.push_back(std::string("kappa_") + w);
+    else
+      u.push_back("kappa_f"), u.push_back("kappa_r");
+    u.push_back("ax_lt"), u.push_back("ay_lt");
+    x.insert(x.end(), u.begin(), u.end());
+    return x;
+  }
+
+  /// Bounds of x then u at a node with the lateral bounds [n_lo, n_hi].
+  void variable_bounds(double n_lo, double n_hi, double * lb, double * ub) const
+  {
+    const auto & p = p_;
+    auto set = [&](int i, double lo, double hi) { lb[i] = lo, ub[i] = hi; };
+    set(kVx, 3.0, 95.0), set(kVy, -15.0, 15.0), set(kR, -3.0, 3.0), set(kN, n_lo, n_hi);
+    set(kXi, -1.2, 1.2), set(kDelta, -p.delta_max, p.delta_max), set(kD, 0.0, 25.0);
+    for (int i = 0; i < nb; ++i) set(kB + i, 0.0, 45.0);
+    set(nx + kSteerRate, -p.delta_rate_max, p.delta_rate_max), set(nx + kDcmd, 0.0, 25.0);
+    for (int i = 0; i < nb; ++i) set(nx + kBcmd + i, 0.0, 45.0);
+    for (int i = 0; i < nk; ++i) set(nx + kKappa + i, -p.kappa_max, p.kappa_max);
+    set(nx + kAxLt, -60.0, 60.0), set(nx + kAyLt, -70.0, 70.0);
+  }
+
+  /// ds/dt at a node (lap time).
+  static double s_dot(const double * x, const TrackPoint & t)
+  {
+    return (x[kVx] * std::cos(x[kXi]) - x[kVy] * std::sin(x[kXi])) / (1.0 - x[kN] * t.Omega_z);
+  }
 
   /// dx/ds, the objective integrand q (time + regularisation) and the path rows.
   template <class T>
@@ -169,77 +311,16 @@ public:
     const T gy = -kGravity * (sm * sin_xi + cm * sp * cos_xi);
     const double g_n = kGravity * cm * std::cos(t.phi);
 
-    // drag, quasi-static wheel loads (with the total downforce for the machine row)
-    const T vx2 = square(vx);
-    const T F_drag = 0.5 * p.rho * p.CDA * vx2;
-    const T ax_g = ax_lt * (p.m / kGravity);
-    T Fz[4], F_L(0.0);
-    for (int i = 0; i < 4; ++i) {
-      const int ax_i = i / 2;
-      const double s_i = i % 2 == 0 ? 1.0 : -1.0, d_i = (i == 0 || i == 3) ? 1.0 : -1.0;
-      const T aero = p.a0[ax_i] + p.a1[ax_i] * ax_lt + p.a2[ax_i] * vx2 / 1000.0 +
-                     p.a3[ax_i] * square(ay_lt) / 100.0;
-      F_L += 0.5 * vx2 * aero;
-      Fz[i] = p.c_static[i] * (g_n / kGravity) + 0.5 * vx2 * (aero + s_i * p.y_asym[ax_i]) +
-              (ax_i == 0 ? -0.5 : 0.5) * p.m * ax_lt * p.kx -
-              s_i * p.m * ay_lt *
-                (p.k_lat[ax_i] + p.k_lat_v[ax_i] * vx2 / 1000.0 + p.k_lat_2[ax_i] * square(ay_lt) / 100.0) +
-              d_i * (p.w1 * delta + p.w3 * delta * square(delta)) + p.q_ay2[ax_i] * square(ay_lt) -
-              s_i * p.x_axay[ax_i] * ax_g * ay_lt;
-    }
-
-    // wheel positions (FL, FR, RL, RR); road wheel angles and camber from the fits. Single track:
-    // both wheels of an axle at the axle's mean angle (toe and Ackermann cancel), no track width.
-    const double xw[4] = {p.a, p.a, -b, -b};
-    const double yw[4] = {kDouble ? 0.5 * p.T_f : 0.0, kDouble ? -0.5 * p.T_f : 0.0,
-                          kDouble ? 0.5 * p.T_r : 0.0, kDouble ? -0.5 * p.T_r : 0.0};
-    const T d2 = square(delta), d3 = d2 * delta;
-    T dw[4];
-    for (int i = 0; i < 4; ++i) {
-      const auto & c = p.steer[i];
-      dw[i] = c[0] + c[1] * delta + c[2] * d2 + c[3] * d3;
-    }
-    if constexpr (!kDouble) {
-      dw[0] = dw[1] = 0.5 * (dw[0] + dw[1]);
-      dw[2] = dw[3] = 0.5 * (dw[2] + dw[3]);
-    }
-    const T ay2 = square(ay_lt);
-    const T feat[LapVehicleParams::kCamberTerms] = {T(1.0), ay_lt, ay2, ay2 * ay_lt, ax_lt, vx2, ay_lt * vx2,
-                                                    delta, d2};
-
-    T Fx_sum(0.0), Fy_sum(0.0), Mz(0.0), tire_row[4];
-    for (int i = 0; i < 4; ++i) {
-      const T cd = cos(dw[i]), sd = sin(dw[i]);
-      const T vwx = vx - r * yw[i], vwy = vy + r * xw[i];
-      const T vtx = cd * vwx + sd * vwy, vty = -sd * vwx + cd * vwy;
-      const T alpha = -atan(vty / vtx);
-      const bool right = i % 2 == 1;
-      const T kappa = kDouble ? u[kKappa + i] : u[kKappa + i / 2];
-      T gamma(0.0);
-      for (int f = 0; f < LapVehicleParams::kCamberTerms; ++f)
-        if (p.camber[i][f] != 0.0) gamma += p.camber[i][f] * feat[f];
-      T fx, fy;
-      mf62_eval(i < 2 ? p.tire_f : p.tire_r, Fz[i], right ? -alpha : alpha, kappa, gamma,
-                i < 2 ? p.dp_f : p.dp_r, fx, fy);
-      if (right) fy = -fy;
-      const T Fxb = cd * fx - sd * fy, Fyb = sd * fx + cd * fy;
-      Fx_sum += Fxb - p.c_rr * Fz[i];
-      Fy_sum += Fyb;
-      Mz += xw[i] * Fyb - yw[i] * Fxb;
-      if (kDouble || !right) path[kRowAlpha + (kDouble ? i : i / 2)] = 100.0 * (square(p.alpha_max) - square(alpha));
-      if (kDouble)
-        tire_row[i] = fx;
-      else if (right)
-        tire_row[i / 2] += fx;
-      else
-        tire_row[i / 2] = fx;
-      if (wheels) {
-        wheels->Fz[i] = value(Fz[i]), wheels->alpha[i] = value(alpha);
-        wheels->kappa[i] = value(kappa), wheels->gamma[i] = value(gamma);
-        wheels->Fx[i] = value(fx), wheels->Fy[i] = value(fy);
-      }
-    }
-    Fx_sum -= F_drag;
+    T kap[4];
+    for (int i = 0; i < nk; ++i) kap[i] = u[kKappa + i];
+    const auto f = wheel_forces<kDouble>(p, vx, vy, r, delta, kap, ax_lt, ay_lt, g_n, wheels);
+    T Fx_sum = f.Fx_sum - f.F_drag;
+    const T & Fy_sum = f.Fy_sum;
+    const T & Mz = f.Mz;
+    const T & F_drag = f.F_drag;
+    const T & F_L = f.F_L;
+    const T * tire_row = f.tire_row;
+    for (int i = 0; i < nk; ++i) path[kRowAlpha + i] = f.alpha_row[i];
 
     // wheel drive and brake forces (N): open differential, static bias or per wheel
     const T Dn = kKilo * D;
