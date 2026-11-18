@@ -67,6 +67,15 @@ struct LapVehicleParams
   double delta_max{kUnset}, delta_rate_max{kUnset};
   double tau_drive{kUnset}, tau_brake{kUnset};
   double brake_front{kUnset};  // front share of the brake torque (static bias)
+  // rate-limited actuation (Actuation::kRate): brake force rates per wheel (kN/s, the brake pressure servo's
+  // piston rates through the brake torque constant), turbo boost: the drive force is limited to
+  // D_max (boost_floor + (1 - boost_floor) b), the boost b follows the drive demand D / D_max with boost_tau
+  double brake_rate_up{kUnset}, brake_rate_down{kUnset}, boost_floor{kUnset}, boost_tau{kUnset};
+  // rotating inertia per wheel (kg m^2) and rolling radii: the brake / drive torque balance of each wheel
+  // includes I dv/dt / r^2; the rear wheels' value includes their share of the drivetrain over vx (gear)
+  double I_wheel_f{0.0}, r_f{kUnset}, r_r{kUnset};
+  SmoothTable1D I_wheel_r;
+  bool has_I_wheel_r{false};
   // machine limit: straight-line acceleration ax_machine(vx) after drag and rolling resistance
   SmoothTable1D ax_machine;
   // stable side of the tire peaks: |slip| <= kappa_max (bounds), |slip angle| <= alpha_max (path rows);
@@ -82,6 +91,9 @@ struct LapVehicleParams
 
 enum class Fidelity { kSingleTrack, kDoubleTrack };
 enum class Braking { kStaticBias, kPerWheel };
+/// kLag: drive / brake forces follow commands with lags; kRate: brake forces driven by rate-limited rates (brake
+/// pressure servo), drive force limited by a turbo boost state.
+enum class Actuation { kLag, kRate };
 
 /// Wheel loads, slip angles and MF6.2 forces of the quasi-static wheels and their sums at the CoG.
 template <class T>
@@ -190,11 +202,14 @@ WheelForceSums<T> wheel_forces(
 
 /// Lap-time vehicle in the curvilinear frame of the track, s as the independent variable:
 ///
-///   x = (vx, vy, r, n, xi, delta, D, B_1..nb)      body velocities at the CoG, yaw rate, lateral
+///   x = (vx, vy, r, n, xi, delta, D, B_1..nb[, b])  body velocities at the CoG, yaw rate, lateral
 ///       offset, heading to the centre line, steering angle, drive force (sum of the rear wheels,
-///       kN, lag tau_drive to its command), brake force(s) (kN, lag tau_brake): one total force
-///       with the static bias, or one per wheel
-///   u = (delta_rate, D_cmd, B_cmd_1..nb, kappa_1..nk, ax_lt, ay_lt)
+///       kN, lag tau_drive to its command), brake force(s) (kN, lag tau_brake, or Actuation::kRate:
+///       their rates as controls): one total force with the static bias, or one per wheel; kRate: the
+///       turbo boost b in [0, 1]
+///   u = (delta_rate, D_cmd, B_cmd_1..nb | B_rate_1..nb, kappa_1..nk, ax_lt, ay_lt)
+///   The brake and drive forces are torques at the wheel over the rolling radius; with rotating inertia the
+///   tire force of a wheel is that minus I dvx/dt / r^2.
 ///       longitudinal slips (per axle: single track, per wheel: double track) and the specific
 ///       forces of the quasi-static load transfer are algebraic: path rows tie them to the forces
 ///   path (= 0): tire Fx of each slip variable - the wheel's drive and brake force (quasi-static
@@ -207,16 +222,18 @@ WheelForceSums<T> wheel_forces(
 /// (lateral load transfer), camber and (mirrored) tire evaluation; no yaw moment from the track
 /// width, the axle's mean steering angle. Double track: wheel positions, per-wheel steering angles,
 /// per-wheel slips and the yaw moment of all forces. MF6.2 forces as the simulator evaluates them.
-template <Fidelity F, Braking B = Braking::kStaticBias>
+template <Fidelity F, Braking B = Braking::kStaticBias, Actuation A = Actuation::kLag>
 class LapVehicle
 {
 public:
   static constexpr bool kDouble = F == Fidelity::kDoubleTrack;
   static constexpr bool kPerWheel = B == Braking::kPerWheel;
+  static constexpr bool kRates = A == Actuation::kRate;
   static_assert(kDouble || !kPerWheel, "per-wheel braking needs the double track");
   static constexpr int nb = kPerWheel ? 4 : 1;
   static constexpr int nk = kDouble ? 4 : 2;
-  static constexpr int nx = 7 + nb;
+  static constexpr int nx = 7 + nb + (kRates ? 1 : 0);
+  static constexpr int kBoost = 7 + nb;  // kRates only
   static constexpr int nu = 2 + nb + nk + 2;
   static constexpr int nz = nx + nu;
   static constexpr int npath = 2 * nk + 7;
@@ -250,13 +267,15 @@ public:
     std::vector<std::string> x = {"vx", "vy", "r", "n", "xi", "delta", "D"};
     std::vector<std::string> u = {"steer_rate", "D_cmd"};
     const char * wheels[4] = {"FL", "FR", "RL", "RR"};
+    const std::string cmd = kRates ? "B_rate" : "B_cmd";
     if constexpr (kPerWheel) {
       for (auto w : wheels) x.push_back(std::string("B_") + w);
-      for (auto w : wheels) u.push_back(std::string("B_cmd_") + w);
+      for (auto w : wheels) u.push_back(cmd + "_" + w);
     } else {
       x.push_back("B");
-      u.push_back("B_cmd");
+      u.push_back(cmd);
     }
+    if constexpr (kRates) x.push_back("boost");
     if constexpr (kDouble)
       for (auto w : wheels) u.push_back(std::string("kappa_") + w);
     else
@@ -275,7 +294,14 @@ public:
     set(kXi, -1.2, 1.2), set(kDelta, -p.delta_max, p.delta_max), set(kD, 0.0, 25.0);
     for (int i = 0; i < nb; ++i) set(kB + i, 0.0, 45.0);
     set(nx + kSteerRate, -p.delta_rate_max, p.delta_rate_max), set(nx + kDcmd, 0.0, 25.0);
-    for (int i = 0; i < nb; ++i) set(nx + kBcmd + i, 0.0, 45.0);
+    if constexpr (kRates) {
+      // per wheel, or the total of the static bias (the front wheels' rate limits it)
+      const double f = kPerWheel ? 1.0 : 2.0 / p.brake_front;
+      for (int i = 0; i < nb; ++i) set(nx + kBcmd + i, -f * p.brake_rate_down, f * p.brake_rate_up);
+      set(kBoost, 0.0, 1.0);
+    } else {
+      for (int i = 0; i < nb; ++i) set(nx + kBcmd + i, 0.0, 45.0);
+    }
     for (int i = 0; i < nk; ++i) set(nx + kKappa + i, -p.kappa_max, p.kappa_max);
     set(nx + kAxLt, -60.0, 60.0), set(nx + kAyLt, -70.0, 70.0);
   }
@@ -345,27 +371,48 @@ public:
         target[1] = Dn - (1.0 - p.brake_front) * Bn;
       }
     }
-    for (int i = 0; i < nk; ++i) path[kRowTire + i] = (tire_row[i] - target[i]) / kKilo;
     path[kRowAx] = ax_lt - Fx_sum / p.m;
     path[kRowAy] = ay_lt - Fy_sum / p.m;
-    const T D_max = p.m * lookup(p.ax_machine, vx) + F_drag + p.c_rr * (p.m * g_n + F_L);
-    path[kRowMachine] = (D_max - Dn) / kKilo;
+    // rotating inertia (equivalent masses of the wheels incl. the drivetrain share at the rear)
+    const T I_r = p.has_I_wheel_r ? lookup(p.I_wheel_r, vx) : T(0.0);
+    const double m_f = p.I_wheel_f / (p.r_f * p.r_f);
+    const T m_r = I_r / (p.r_r * p.r_r);
+    const T ax_mach = lookup(p.ax_machine, vx);
+    const T D_max = (p.m + 2.0 * m_f + 2.0 * m_r) * ax_mach + F_drag + p.c_rr * (p.m * g_n + F_L);
+    if constexpr (kRates)
+      path[kRowMachine] = (D_max * (p.boost_floor + (1.0 - p.boost_floor) * x[kBoost]) - Dn) / kKilo;
+    else
+      path[kRowMachine] = (D_max - Dn) / kKilo;
 
     // dynamics in time, then in s
     T xd[nx];
     xd[kVx] = Fx_sum / p.m + gx + vy * r;
+    // tire force of each slip variable = drive - brake - spin-up of the wheel (axle)
+    if constexpr (kDouble) {
+      for (int i = 0; i < 4; ++i) target[i] -= (i < 2 ? T(m_f) : m_r) * xd[kVx];
+    } else {
+      target[0] -= 2.0 * m_f * xd[kVx];
+      target[1] -= 2.0 * m_r * xd[kVx];
+    }
+    for (int i = 0; i < nk; ++i) path[kRowTire + i] = (tire_row[i] - target[i]) / kKilo;
     xd[kVy] = Fy_sum / p.m + gy - vx * r;
     xd[kR] = Mz / p.Iz;
     xd[kN] = vx * sin_xi + vy * cos_xi;
     xd[kXi] = r - t.Omega_z * s_dot;
     xd[kDelta] = u[kSteerRate];
     xd[kD] = (u[kDcmd] - D) / p.tau_drive;
-    for (int i = 0; i < nb; ++i) xd[kB + i] = (u[kBcmd + i] - x[kB + i]) / p.tau_brake;
+    if constexpr (kRates) {
+      for (int i = 0; i < nb; ++i) xd[kB + i] = u[kBcmd + i];
+      xd[kBoost] = (Dn / D_max - x[kBoost]) / p.boost_tau;
+    } else {
+      for (int i = 0; i < nb; ++i) xd[kB + i] = (u[kBcmd + i] - x[kB + i]) / p.tau_brake;
+    }
     for (int i = 0; i < nx; ++i) dx[i] = xd[i] * inv_s_dot;
 
     T reg = p.w_steer_rate * square(u[kSteerRate]) + p.w_command * square(u[kDcmd] - D);
     for (int i = 0; i < nb; ++i) {
-      reg += p.w_command * square(u[kBcmd + i] - x[kB + i]);
+      // kRates: the brake force rates in 100 kN/s
+      reg += p.w_command * (kRates ? square(0.01 * u[kBcmd + i]) : square(u[kBcmd + i] - x[kB + i]));
       reg += p.w_drive_brake * D * x[kB + i];
     }
     q = inv_s_dot * (1.0 + reg);
@@ -426,6 +473,10 @@ inline LapVehicleParams LapVehicleParams::from_map(const std::map<std::string, d
   p.delta_max = get("delta_max"), p.delta_rate_max = get("delta_rate_max");
   p.tau_drive = get("tau_drive"), p.tau_brake = get("tau_brake");
   p.brake_front = get("brake_front");
+  p.brake_rate_up = opt("brake_rate_up", kUnset), p.brake_rate_down = opt("brake_rate_down", kUnset);
+  p.boost_floor = opt("boost_floor", kUnset), p.boost_tau = opt("boost_tau", kUnset);
+  p.I_wheel_f = opt("I_wheel_f", 0.0), p.r_f = opt("r_f", kUnset), p.r_r = opt("r_r", kUnset);
+  if (v.count("I_wheel_r.n")) p.I_wheel_r = table("I_wheel_r"), p.has_I_wheel_r = true;
   p.ax_machine = table("ax_machine");
   p.kappa_max = get("kappa_max"), p.alpha_max = get("alpha_max"), p.Fz_min = opt("Fz_min", 50.0);
   p.w_steer_rate = opt("w_steer_rate", 0.0), p.w_command = opt("w_command", 0.0);
