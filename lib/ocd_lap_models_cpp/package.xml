@@ -1,0 +1,16 @@
+<?xml version='1.0' encoding='utf-8'?>
+<package format="3">
+  <name>ocd_lap_models_cpp</name>
+  <version>2.1.3</version>
+  <description>Lap-time vehicle models (single / double track, MF6.2, quasi-static loads) with exact first and second derivatives</description>
+  <maintainer email="sascha.buettner@tum.de">Sascha Buettner</maintainer>
+  <license>Apache 2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>ocd_point_mass_model_cpp</depend>
+  <test_depend>ocd_tire_models_cpp</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

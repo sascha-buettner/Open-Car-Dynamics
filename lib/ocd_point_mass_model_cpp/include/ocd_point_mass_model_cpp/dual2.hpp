@@ -238,6 +238,74 @@ inline Dual2<N> square(const Dual2<N> & a)
 {
   return chain(a, a.v * a.v, 2.0 * a.v, 2.0);
 }
+template <int N>
+inline Dual2<N> atan(const Dual2<N> & a)
+{
+  const double q = 1.0 / (1.0 + a.v * a.v);
+  return chain(a, std::atan(a.v), q, -2.0 * a.v * q * q);
+}
+template <int N>
+inline Dual2<N> tan(const Dual2<N> & a)
+{
+  const double t = std::tan(a.v), s = 1.0 + t * t;
+  return chain(a, t, s, 2.0 * t * s);
+}
+template <int N>
+inline Dual2<N> exp(const Dual2<N> & a)
+{
+  const double e = std::exp(a.v);
+  return chain(a, e, e, e);
+}
+template <int N>
+inline Dual2<N> log(const Dual2<N> & a)
+{
+  return chain(a, std::log(a.v), 1.0 / a.v, -1.0 / (a.v * a.v));
+}
+template <int N>
+inline Dual2<N> tanh(const Dual2<N> & a)
+{
+  const double t = std::tanh(a.v), s = 1.0 - t * t;
+  return chain(a, t, s, -2.0 * t * s);
+}
+/// atan2(y, x)
+template <int N>
+inline Dual2<N> atan2(const Dual2<N> & y, const Dual2<N> & x)
+{
+  const double r2 = x.v * x.v + y.v * y.v, r4 = r2 * r2;
+  return chain2(
+    y, x, std::atan2(y.v, x.v), x.v / r2, -y.v / r2, -2.0 * x.v * y.v / r4,
+    (y.v * y.v - x.v * x.v) / r4, 2.0 * x.v * y.v / r4);
+}
+
+/// f(a_0 .. a_{M-1}) for an inner function evaluated elsewhere (e.g. with a small Dual2<M>):
+/// value f, gradient fg (M) and Hessian fh (packed upper triangle) at the values of a.
+template <int N, int M>
+inline Dual2<N> chain_n(const Dual2<N> * a, double f, const double * fg, const double * fh)
+{
+  Dual2<N> r;
+  r.v = f;
+  // h = sum_m fg_m a_m.h + sum_m a_m.g (x) c_m with c_m = sum_l fh(m, l) a_l.g; the second sum is
+  // the symmetric G' H G, so its upper triangle is the Hessian part
+  std::array<std::array<double, N>, M> c{};
+  for (int m = 0; m < M; ++m) {
+    for (int l = 0; l < M; ++l) {
+      const double w = m <= l ? fh[packed_index(M, m, l)] : fh[packed_index(M, l, m)];
+      if (w == 0.0) continue;
+      for (int i = 0; i < N; ++i) c[m][i] += w * a[l].g[i];
+    }
+  }
+  for (int m = 0; m < M; ++m) {
+    for (int i = 0; i < N; ++i) r.g[i] += fg[m] * a[m].g[i];
+    if (fg[m] != 0.0)
+      for (int k = 0; k < Dual2<N>::nh; ++k) r.h[k] += fg[m] * a[m].h[k];
+    int k = 0;
+    for (int i = 0; i < N; ++i) {
+      const double ai = a[m].g[i];
+      for (int j = i; j < N; ++j, ++k) r.h[k] += ai * c[m][j];
+    }
+  }
+  return r;
+}
 
 inline double square(double a) { return a * a; }
 
