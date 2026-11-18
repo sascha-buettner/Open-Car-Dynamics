@@ -69,8 +69,9 @@ struct LapVehicleParams
   double brake_front{kUnset};  // front share of the brake torque (static bias)
   // machine limit: straight-line acceleration ax_machine(vx) after drag and rolling resistance
   SmoothTable1D ax_machine;
-  // stable side of the tire peaks: |slip| <= kappa_max (bounds), |slip angle| <= alpha_max (path rows)
-  double kappa_max{kUnset}, alpha_max{kUnset};
+  // stable side of the tire peaks: |slip| <= kappa_max (bounds), |slip angle| <= alpha_max (path rows);
+  // wheels on the ground: Fz >= Fz_min (path rows; the tire model has no meaning at negative load)
+  double kappa_max{kUnset}, alpha_max{kUnset}, Fz_min{50.0};
   // regularisation (time integrals): steering rate, command - state of the drive / brake forces, drive
   // and brake force at the same time (kN^2)
   double w_steer_rate{0.0}, w_command{0.0}, w_drive_brake{0.0};
@@ -90,6 +91,7 @@ struct WheelForceSums
   T F_drag{0.0}, F_L{0.0};              // drag, total downforce
   T tire_row[4]{};                      // tire Fx per slip variable (per axle or wheel)
   T alpha_row[4]{};                     // 100 (alpha_max^2 - alpha^2) per slip variable
+  T load_row[4]{};                      // (Fz - Fz_min) / 1000 per wheel
 };
 
 /// Wheel quantities (for analysis): loads, slip angles, slips, camber, tire-frame forces.
@@ -130,6 +132,7 @@ WheelForceSums<T> wheel_forces(
                 (p.k_lat[ax_i] + p.k_lat_v[ax_i] * vx2 / 1000.0 + p.k_lat_2[ax_i] * square(ay_lt) / 100.0) +
               d_i * (p.w1 * delta + p.w3 * delta * square(delta)) + p.q_ay2[ax_i] * square(ay_lt) -
               s_i * p.x_axay[ax_i] * ax_g * ay_lt;
+      out.load_row[i] = (Fz[i] - p.Fz_min) / 1000.0;
     }
 
     // wheel positions (FL, FR, RL, RR); road wheel angles and camber from the fits. Single track:
@@ -197,7 +200,8 @@ WheelForceSums<T> wheel_forces(
 ///   path (= 0): tire Fx of each slip variable - the wheel's drive and brake force (quasi-static
 ///       wheel, open differential), ax_lt and ay_lt - the specific forces;
 ///   path (>= 0): machine limit - D; alpha_max^2 - alpha^2 per slip variable (stable side of the
-///       lateral peak; the slips are bounded to |kappa| <= kappa_max for the longitudinal one)
+///       lateral peak; the slips are bounded to |kappa| <= kappa_max for the longitudinal one);
+///       Fz - Fz_min per wheel
 ///
 /// Single track: the two wheels of an axle share slip angle and slip but carry their own loads
 /// (lateral load transfer), camber and (mirrored) tire evaluation; no yaw moment from the track
@@ -215,7 +219,7 @@ public:
   static constexpr int nx = 7 + nb;
   static constexpr int nu = 2 + nb + nk + 2;
   static constexpr int nz = nx + nu;
-  static constexpr int npath = 2 * nk + 3;
+  static constexpr int npath = 2 * nk + 7;
   // state indices
   static constexpr int kVx = 0, kVy = 1, kR = 2, kN = 3, kXi = 4, kDelta = 5, kD = 6, kB = 7;
   // control indices
@@ -223,18 +227,19 @@ public:
                        kAyLt = kAxLt + 1;
   // path rows
   static constexpr int kRowTire = 0, kRowAx = nk, kRowAy = nk + 1, kRowMachine = nk + 2,
-                       kRowAlpha = nk + 3;
+                       kRowAlpha = nk + 3, kRowLoad = 2 * nk + 3;
   static constexpr double kKilo = 1000.0;
 
   explicit LapVehicle(LapVehicleParams p) : p_(std::move(p)) {}
   const LapVehicleParams & params() const { return p_; }
 
-  /// Path row bounds: equalities 0, the machine and slip angle rows >= 0.
+  /// Path row bounds: equalities 0, the machine, slip angle and wheel load rows >= 0.
   static void path_bounds(double * lb, double * ub)
   {
     for (int i = 0; i < npath; ++i) lb[i] = ub[i] = 0.0;
     ub[kRowMachine] = 1e20;
     for (int i = 0; i < nk; ++i) ub[kRowAlpha + i] = 1e20;
+    for (int i = 0; i < 4; ++i) ub[kRowLoad + i] = 1e20;
   }
 
   using Wheels = lap_models::Wheels;
@@ -321,6 +326,7 @@ public:
     const T & F_L = f.F_L;
     const T * tire_row = f.tire_row;
     for (int i = 0; i < nk; ++i) path[kRowAlpha + i] = f.alpha_row[i];
+    for (int i = 0; i < 4; ++i) path[kRowLoad + i] = f.load_row[i];
 
     // wheel drive and brake forces (N): open differential, static bias or per wheel
     const T Dn = kKilo * D;
@@ -421,7 +427,7 @@ inline LapVehicleParams LapVehicleParams::from_map(const std::map<std::string, d
   p.tau_drive = get("tau_drive"), p.tau_brake = get("tau_brake");
   p.brake_front = get("brake_front");
   p.ax_machine = table("ax_machine");
-  p.kappa_max = get("kappa_max"), p.alpha_max = get("alpha_max");
+  p.kappa_max = get("kappa_max"), p.alpha_max = get("alpha_max"), p.Fz_min = opt("Fz_min", 50.0);
   p.w_steer_rate = opt("w_steer_rate", 0.0), p.w_command = opt("w_command", 0.0);
   p.w_drive_brake = opt("w_drive_brake", 0.0);
   return p;

@@ -17,7 +17,7 @@ namespace tam::ocd::lap_models
 ///       acceleration of the point mass turned into the body by the sideslip beta (x, y), the yaw
 ///       moment equals Iz times the yaw acceleration of the path, the tire Fx of each slip variable
 ///       equals the wheel's drive / brake force;
-///   path (>= 0): machine limit - D, alpha_max^2 - alpha^2 per slip variable.
+///   path (>= 0): machine limit - D, alpha_max^2 - alpha^2 per slip variable, Fz - Fz_min per wheel.
 ///
 /// Loads, camber and wheel angles follow the apparent specific forces (quasi-static); the yaw
 /// rate is that of the path (ay / V), the sideslip is quasi-steady (no sideslip dynamics).
@@ -33,11 +33,11 @@ public:
   static constexpr int nx = 5;
   static constexpr int nu = 5 + nb + nk;
   static constexpr int nz = nx + nu;
-  static constexpr int npath = 4 + 2 * nk;
+  static constexpr int npath = 8 + 2 * nk;
   static constexpr int kV = 0, kN = 1, kChi = 2, kAx = 3, kAy = 4;
   static constexpr int kJx = 0, kJy = 1, kBeta = 2, kDelta = 3, kD = 4, kB = 5, kKappa = 5 + nb;
   static constexpr int kRowFx = 0, kRowFy = 1, kRowMz = 2, kRowTire = 3, kRowMachine = 3 + nk,
-                       kRowAlpha = 4 + nk;
+                       kRowAlpha = 4 + nk, kRowLoad = 4 + 2 * nk;
   static constexpr double kKilo = 1000.0;
   using Wheels = lap_models::Wheels;
 
@@ -54,6 +54,7 @@ public:
     for (int i = 0; i < npath; ++i) lb[i] = ub[i] = 0.0;
     ub[kRowMachine] = 1e20;
     for (int i = 0; i < nk; ++i) ub[kRowAlpha + i] = 1e20;
+    for (int i = 0; i < 4; ++i) ub[kRowLoad + i] = 1e20;
   }
 
   /// Names of x then u (warm-start channels).
@@ -134,6 +135,7 @@ public:
     const T D_max = p.m * lookup(p.ax_machine, vx) + f.F_drag + p.c_rr * (p.m * value(a.g) + f.F_L);
     path[kRowMachine] = (D_max - Dn) / kKilo;
     for (int i = 0; i < nk; ++i) path[kRowAlpha + i] = f.alpha_row[i];
+    for (int i = 0; i < 4; ++i) path[kRowLoad + i] = f.load_row[i];
 
     T reg(0.0);
     for (int i = 0; i < nb; ++i) reg += p.w_drive_brake * u[kD] * u[kB + i];
