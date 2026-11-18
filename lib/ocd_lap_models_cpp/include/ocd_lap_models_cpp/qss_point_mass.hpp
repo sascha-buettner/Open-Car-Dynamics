@@ -83,7 +83,8 @@ public:
     set(nx + kBeta, -0.3, 0.3), set(nx + kDelta, -p_.delta_max, p_.delta_max);
     set(nx + kD, 0.0, 25.0);
     for (int i = 0; i < nb; ++i) set(nx + kB + i, 0.0, 45.0);
-    for (int i = 0; i < nk; ++i) set(nx + kKappa + i, -p_.kappa_max, p_.kappa_max);
+    const double kb = p_.kappa_brake > 0.0 ? p_.kappa_brake : p_.kappa_max;
+    for (int i = 0; i < nk; ++i) set(nx + kKappa + i, -kb, p_.kappa_max);
   }
 
   /// ds/dt at a node (lap time).

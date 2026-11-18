@@ -81,6 +81,9 @@ struct LapVehicleParams
   // stable side of the tire peaks: |slip| <= kappa_max (bounds), |slip angle| <= alpha_max (path rows);
   // wheels on the ground: Fz >= Fz_min (path rows; the tire model has no meaning at negative load)
   double kappa_max{kUnset}, alpha_max{kUnset}, Fz_min{50.0};
+  // braking side of the slip bound (kappa >= -kappa_brake); the simulator's pitch / wheel-slip oscillation
+  // in heavy braking leaves its stable mean slip well below the peak (0 or less: kappa_max)
+  double kappa_brake{0.0};
   // regularisation (time integrals): steering rate, command - state of the drive / brake forces, drive
   // and brake force at the same time (kN^2)
   double w_steer_rate{0.0}, w_command{0.0}, w_drive_brake{0.0};
@@ -302,7 +305,8 @@ public:
     } else {
       for (int i = 0; i < nb; ++i) set(nx + kBcmd + i, 0.0, 45.0);
     }
-    for (int i = 0; i < nk; ++i) set(nx + kKappa + i, -p.kappa_max, p.kappa_max);
+    const double kb = p.kappa_brake > 0.0 ? p.kappa_brake : p.kappa_max;
+    for (int i = 0; i < nk; ++i) set(nx + kKappa + i, -kb, p.kappa_max);
     set(nx + kAxLt, -60.0, 60.0), set(nx + kAyLt, -70.0, 70.0);
   }
 
@@ -479,6 +483,7 @@ inline LapVehicleParams LapVehicleParams::from_map(const std::map<std::string, d
   if (v.count("I_wheel_r.n")) p.I_wheel_r = table("I_wheel_r"), p.has_I_wheel_r = true;
   p.ax_machine = table("ax_machine");
   p.kappa_max = get("kappa_max"), p.alpha_max = get("alpha_max"), p.Fz_min = opt("Fz_min", 50.0);
+  p.kappa_brake = opt("kappa_brake", 0.0);
   p.w_steer_rate = opt("w_steer_rate", 0.0), p.w_command = opt("w_command", 0.0);
   p.w_drive_brake = opt("w_drive_brake", 0.0);
   return p;
