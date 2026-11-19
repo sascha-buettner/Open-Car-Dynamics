@@ -424,7 +424,7 @@ public:
       if (right) fy = -fy;
       fx_t[i] = fx;
       const T Fxb = cd * fx - sd * fy, Fyb = sd * fx + cd * fy;
-      Fx_sum += Fxb - q0.c_rr * Fz[i];
+      Fx_sum += Fxb;  // rolling resistance acts in the wheel's torque balance (T_load), the tire force carries it
       Fy_sum += Fyb;
       Mz += xw[i] * Fyb - yw[i] * Fxb;
       const T ek = spos(T(sabs(kappa, 1e-4) - P.slip_frac * k_pk), 1e-3);
