@@ -20,6 +20,7 @@ struct TrackPoint
   double Omega_x{0.0}, dOmega_x{0.0};
   double Omega_y{0.0}, dOmega_y{0.0};
   double Omega_z{0.0}, dOmega_z{0.0};
+  double s{0.0};  // arclength of the point (models with s-dependent data, e.g. a gear schedule)
 };
 
 /// Parameters of the point mass on the 3D track (the raceline optimisation's cgr keys).
