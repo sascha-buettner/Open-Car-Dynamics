@@ -1,0 +1,15 @@
+<?xml version='1.0' encoding='utf-8'?>
+<package format="3">
+  <name>ocd_flagship_ad_cpp</name>
+  <version>0.1.0</version>
+  <description>The flagship vehicle (double track, suspension kinematics, radial tire law, MF6.2, identified engine and turbo, PT2 steering) as one differentiable ODE templated on the scalar type</description>
+  <maintainer email="sascha.buettner@tum.de">Sascha Buettner</maintainer>
+  <license>Apache 2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>ocd_point_mass_model_cpp</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
