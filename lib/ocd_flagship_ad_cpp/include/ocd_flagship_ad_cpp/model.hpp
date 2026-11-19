@@ -402,6 +402,7 @@ private:
       n = normalized(rot_body(th, ph, rot_z(side * p_.toe_out[i], normalized(n))));
       s.delta[i] = atan2(T(-n.x), n.y);
       using std::asin;
+      using flagship_ad::asin;  // Dual2 (point_mass) has none of its own
       const T gamma = -side * asin(vclamp(n.z, -1., 1., k, 1e-6));
       s.tire_gamma[i] = -gamma;
       j = rot_body(th, ph, j), w = rot_body(th, ph, w), cp = rot_body(th, ph, cp);
@@ -499,7 +500,8 @@ private:
     const double ref = i < 2 ? p_.radial_force_reference_f : p_.radial_force_reference_r;
     const T fx_factor = 1. - p_.radial_softening_fraction * (c.Fx / ref) * (c.Fx / ref);
     const T fy_factor = detail::fy_factor(vt, gauge, s.speed, s.tire_gamma[i], c.rho, T(c.Fy * mirror), F, k);
-    c.res = c.rho - fx_factor * fy_factor * s.d[i];
+    // (a lifted wheel, d <= 0: rho(F) = 0, F = 0; the simulator's force floor of 1 mN aside)
+    c.res = c.rho - fx_factor * fy_factor * vmax(s.d[i], T(0.0), k, 1e-6);
     return c;
   }
 

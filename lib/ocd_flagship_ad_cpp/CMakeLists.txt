@@ -38,6 +38,9 @@ ament_export_dependencies(ocd_point_mass_model_cpp)
 # flagship harness); also checks the derivatives against finite differences
 add_executable(flagship_ad_verify test/verify.cpp)
 target_link_libraries(flagship_ad_verify ${PROJECT_NAME})
-install(TARGETS flagship_ad_verify RUNTIME DESTINATION lib/${PROJECT_NAME})
+# Rollout sensitivities: forward mode over a whole input-row rollout vs central differences
+add_executable(flagship_ad_sensitivities test/sensitivities.cpp)
+target_link_libraries(flagship_ad_sensitivities ${PROJECT_NAME})
+install(TARGETS flagship_ad_verify flagship_ad_sensitivities RUNTIME DESTINATION lib/${PROJECT_NAME})
 
 ament_package()
