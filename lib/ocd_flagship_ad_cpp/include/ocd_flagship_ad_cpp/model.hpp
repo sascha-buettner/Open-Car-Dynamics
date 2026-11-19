@@ -783,6 +783,11 @@ private:
     const bool shift_cut_active = (u.t_up >= e.shift_cut_up_start && u.t_up < e.shift_cut_up_end) ||
                                   (u.t_down >= e.shift_cut_down_start && u.t_down < e.shift_cut_down_end);
     T m_input = crank(rpm, thr_pct, boost_kPa, fuel_cut);
+    if (k.smooth) {
+      // the overrun fuel cut blended in over the timer (width 10 ms around the delay)
+      const T on = detail::select(T(x[sx::overrun] - e.fuel_cut_delay_s), T(1.0), T(0.0), k, 10.0);
+      m_input = crank(rpm, thr_pct, boost_kPa, false) * (1.0 - on) + crank(rpm, thr_pct, boost_kPa, true) * on;
+    }
     const bool slipping = value(x[sx::w_dec]) > value(coupled);
     if (slipping && value(coupled) < p_.engine_decoupled_scale_max_omega) m_input = m_input * p_.engine_decoupled_torque_scale;
     const T w_dec_input = detail::interp1(e.launch_thr, e.launch_rpm, thr_pct) * (M_PI / 30.0);
@@ -791,8 +796,15 @@ private:
     dx[sx::i_cur] = x[sx::i_rate];
     dx[sx::i_rate] = w2 * w2 * (i_target - x[sx::i_cur]) - 2.0 * p_.gear_pt2_damping * w2 * x[sx::i_rate];
     dx[sx::m_eng] = (m_input - x[sx::m_eng]) / p_.T_engine_torque;
-    dx[sx::overrun] = (value(thr_pct) <= e.fuel_cut_throttle_max && value(rpm) >= e.fuel_cut_rpm_min)
-                        ? T(1.0) : T(-x[sx::overrun] / e.fuel_cut_timer_reset_s);
+    if (k.smooth) {
+      // overrun timer: counting while lifted (fuel_cut_throttle_max, fuel_cut_rpm_min), else reset (smooth switch)
+      const T lifted = detail::select(T(e.fuel_cut_throttle_max - thr_pct), T(1.0), T(0.0), k, 100.0) *
+                       detail::select(T(rpm - e.fuel_cut_rpm_min), T(1.0), T(0.0), k, 1e4);
+      dx[sx::overrun] = lifted + (1.0 - lifted) * (-x[sx::overrun] / e.fuel_cut_timer_reset_s);
+    } else {
+      dx[sx::overrun] = (value(thr_pct) <= e.fuel_cut_throttle_max && value(rpm) >= e.fuel_cut_rpm_min)
+                          ? T(1.0) : T(-x[sx::overrun] / e.fuel_cut_timer_reset_s);
+    }
     dx[sx::w_dec] = (w_dec_input - x[sx::w_dec]) / p_.T_omega_engine_decoupled;
     // rotating parts
     T I_rear = T(2.0 * p_.I_wheel_rear);
@@ -802,7 +814,13 @@ private:
     const bool in_shifting = std::abs((i_target - value(x[sx::i_cur])) / i_target) > 0.1;
     T engine_torque = x[sx::m_eng];
     if (shift_cut_active) engine_torque = e.shift_cut_drag_scale * crank(rpm, T(0.0), T(0.0), true);
-    if (in_shifting) engine_torque = T(0.0);
+    if (k.smooth) {
+      // torque cut while the ratio is more than 10 % off its target: smooth over 1 % of the ratio
+      const T rel = vabs(T((i_target - x[sx::i_cur]) / i_target), k, 1e-2);
+      engine_torque = engine_torque * detail::select(T(0.1 - rel), T(1.0), T(0.0), k, 10.0);
+    } else if (in_shifting) {
+      engine_torque = T(0.0);
+    }
     out.engine_torque = engine_torque;
     const T inertia = -e.shift_inertia_scale * p_.I_engine * x[sx::w_ax] * p_.transmission_ratio * dx[sx::i_cur];
     const T clutch_max = vmax(T(0.0), T(w_eng * p_.clutch_slope - p_.clutch_engagement_start * p_.clutch_slope), k, 1.0);

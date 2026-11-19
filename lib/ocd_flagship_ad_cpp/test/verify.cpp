@@ -100,13 +100,16 @@ int main(int argc, char ** argv)
     const Input<double> u = input_of<double>(t, t.rows[k + 1]);
     std::array<double, 4> guess{0, 0, 0, 0};
     const auto t0 = std::chrono::steady_clock::now();
-    for (int s = 0; s < steps; ++s) {
+    // VERIFY_SUBSTEPS=N: the same midpoint scheme with h / N (the simulator's own integration error at N > 1)
+    const int nsub = std::getenv("VERIFY_SUBSTEPS") ? std::atoi(std::getenv("VERIFY_SUBSTEPS")) : 1;
+    const double hs = h / nsub;
+    for (int s = 0; s < steps * nsub; ++s) {
       Eval<double> e1, e2;
       model.xdot(x.data(), u, e1, &guess);
       std::array<double, sx::N> xm;
-      for (int j = 0; j < sx::N; ++j) xm[j] = x[j] + 0.5 * h * e1.dx[j];
+      for (int j = 0; j < sx::N; ++j) xm[j] = x[j] + 0.5 * hs * e1.dx[j];
       model.xdot(xm.data(), u, e2, &guess);
-      for (int j = 0; j < sx::N; ++j) x[j] += h * e2.dx[j];
+      for (int j = 0; j < sx::N; ++j) x[j] += hs * e2.dx[j];
       evals += 2;
     }
     wall += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
