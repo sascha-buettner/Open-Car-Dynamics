@@ -183,12 +183,12 @@ void VehicleDynamicsDoubleTrackEqns<TireModelT, AeroModelT>::calculate_tire_forc
       slip_angle_rad = p_.force_condition_alpha[wheel];
     }
     const double force_load = std::max(F_z_N, p_.low_load_boundary_N);
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
     const auto tire_start = step_timing_enabled_ ? TimingClock::now() : TimingClock::time_point{};
 #endif
     auto out = model.evaluate(
       {long_slip, mirror_factor * slip_angle_rad, force_load, -camber_out_rad, pressure_Pa});
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
     if (step_timing_enabled_) {
       step_timing_.tire_us += elapsed_us(tire_start);
       ++step_timing_.tire_calls;

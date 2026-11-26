@@ -16,6 +16,9 @@ private parameter files outside this repository and are loaded at runtime.
   vehicle.
 - Models get their values only by loading the private parameter files. Do not add a vehicle parameter file to the
   repository.
+- Constants that a private implementation hard-codes are vehicle values as well: make them parameters.
+- Do not name the vehicles, private repositories or tools the values come from; write "the simulator" or "a
+  private parameter file".
 - Tests use the public defaults already on `main` (for example the MF52 tire in
   `lib/ocd_tire_models_cpp/src/mf_52.cpp`) or clearly arbitrary values.
 - Before committing, check the diff for numeric literals in defaults, fallbacks, tests and comments.

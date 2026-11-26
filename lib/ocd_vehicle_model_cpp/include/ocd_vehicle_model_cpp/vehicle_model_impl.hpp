@@ -43,7 +43,7 @@ template <
   interfaces::concepts::VehicleDynamicsModel VD_MODEL_T>
 void VEHICLE_T::step()
 {
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   const auto outer_start = TimingClock::now();
 #endif
   // Init local variables
@@ -60,7 +60,7 @@ void VEHICLE_T::step()
     throw std::invalid_argument("integration_scheme must be dopri45 or midpoint");
 
   state_input_recording_ = param_manager_->get_value("recording.state_input_only").as_bool();
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   step_timing_active_ = state_input_recording_;
   step_timing_ = {};
   if constexpr (requires { vehicle_dynamics_model_.begin_step_timing(true); })
@@ -109,7 +109,7 @@ void VEHICLE_T::step()
   // each stage. The external control/readout clock remains h.
   auto integrate = [&](std::int64_t count) {
     const double inner_h = h / static_cast<double>(count);
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
     const auto integrator_start = TimingClock::now();
 #endif
     for (std::int64_t i = 0; i < count; ++i) {
@@ -122,16 +122,16 @@ void VEHICLE_T::step()
           bound_ode, i * inner_h, x, inner_h);
       }
     }
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
     if (step_timing_active_) step_timing_.integrator_us = elapsed_us(integrator_start);
 #endif
 
     // Both methods refresh derivatives and outputs at the accepted state.
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
     const auto refresh_start = TimingClock::now();
 #endif
     ode(h, x);
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
     if (step_timing_active_) step_timing_.refresh_us = elapsed_us(refresh_start);
 #endif
   };
@@ -171,11 +171,11 @@ void VEHICLE_T::step()
   model_output_.drivetrain_load_torque_per_wheel_Nm = drivetrain_load_torque_per_wheel_Nm_;
   model_output_.steering_angle_per_wheel_rad = steering_angle_per_wheel_rad_;
   model_output_.steering_load_torque_per_wheel_Nm = steering_load_torque_per_wheel_Nm_;
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   if (step_timing_active_) step_timing_.outer_us = elapsed_us(outer_start);
 #endif
   if (state_input_recording_) record_state_and_inputs();
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   step_timing_active_ = false;
 #endif
 }
@@ -197,7 +197,7 @@ template <
   interfaces::concepts::VehicleDynamicsModel VD_MODEL_T>
 VEHICLE_T::state_vector_t VEHICLE_T::ode(double t, state_vector_t x_)
 {
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   const auto ode_start = step_timing_active_ ? TimingClock::now() : TimingClock::time_point{};
 #endif
   // Silence warning of unused param
@@ -211,11 +211,11 @@ VEHICLE_T::state_vector_t VEHICLE_T::ode(double t, state_vector_t x_)
   // Evaluate steering actuator
   steering_actuator_model_.set_driver_input(steering_actuator_driver_input_);
   steering_actuator_model_.set_load(steering_load_torque_per_wheel_Nm_);
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   const auto steering_start = step_timing_active_ ? TimingClock::now() : TimingClock::time_point{};
 #endif
   steering_actuator_model_.evaluate();
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   if (step_timing_active_) step_timing_.steering_us += elapsed_us(steering_start);
 #endif
   steering_angle_per_wheel_rad_ = steering_actuator_model_.get_steering_angles();
@@ -302,11 +302,11 @@ VEHICLE_T::state_vector_t VEHICLE_T::ode(double t, state_vector_t x_)
   }
   debug_container_->log("excitation/mechanical_power_W", power);
 
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   const auto dynamics_start = step_timing_active_ ? TimingClock::now() : TimingClock::time_point{};
 #endif
   vehicle_dynamics_model_.evaluate();
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   if (step_timing_active_) step_timing_.dynamics_us += elapsed_us(dynamics_start);
 #endif
   drivetrain_load_torque_per_wheel_Nm_ = vehicle_dynamics_model_.get_wheel_load();
@@ -319,11 +319,11 @@ VEHICLE_T::state_vector_t VEHICLE_T::ode(double t, state_vector_t x_)
   // region eval the drivetrain model
   drivetrain_model_.set_driver_input(drivetrain_driver_input_);
   drivetrain_model_.set_load(drivetrain_load_torque_per_wheel_Nm_);
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   const auto drivetrain_start = step_timing_active_ ? TimingClock::now() : TimingClock::time_point{};
 #endif
   drivetrain_model_.evaluate();
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   if (step_timing_active_) step_timing_.drivetrain_us += elapsed_us(drivetrain_start);
 #endif
   wheel_speeds_radps_ = drivetrain_model_.get_wheel_speeds();
@@ -333,7 +333,7 @@ VEHICLE_T::state_vector_t VEHICLE_T::ode(double t, state_vector_t x_)
   x_dot_.segment(OFFSET_DT, DT_MODEL_T::k_state_vector_length) = drivetrain_model_.get_x_dot_vec();
   // endregion
 
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   if (step_timing_active_) {
     step_timing_.ode_us += elapsed_us(ode_start);
     ++step_timing_.ode_calls;
@@ -452,7 +452,7 @@ void VEHICLE_T::record_state_and_inputs()
 {
   auto & logger = *state_input_logger_;
   logger.log("native_time_s", integration_time_s_);
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   logger.log("timing/outer_us", step_timing_.outer_us);
   logger.log("timing/integrator_us", step_timing_.integrator_us);
   logger.log("timing/refresh_us", step_timing_.refresh_us);

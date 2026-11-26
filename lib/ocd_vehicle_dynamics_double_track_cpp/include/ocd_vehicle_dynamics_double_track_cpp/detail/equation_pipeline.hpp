@@ -86,11 +86,11 @@ void VehicleDynamicsDoubleTrackEqns<TireModelT, AeroModelT>::calculate_intermedi
   auto evaluate_radial_contact = [&]() {
     calculate_tire_spring_initial_compression_m();
     calculate_tire_spring_force_N();
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
     const auto contact_start = step_timing_enabled_ ? TimingClock::now() : TimingClock::time_point{};
 #endif
     calculate_local_road_contact();
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
     if (step_timing_enabled_) {
       step_timing_.contact_us += elapsed_us(contact_start);
       ++step_timing_.contact_calls;

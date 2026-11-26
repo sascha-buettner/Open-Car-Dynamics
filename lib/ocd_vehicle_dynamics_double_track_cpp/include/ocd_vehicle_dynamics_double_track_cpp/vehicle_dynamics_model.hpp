@@ -48,7 +48,7 @@ public:
   {
     eqns_.radial_force_coefficient_Npm_ = seed;
   }
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   void begin_step_timing(bool enabled) { eqns_.begin_step_timing(enabled); }
   VehicleDynamicsStepTiming get_step_timing() const { return eqns_.step_timing_; }
 #endif
