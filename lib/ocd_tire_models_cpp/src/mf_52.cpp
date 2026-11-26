@@ -408,8 +408,8 @@ void MF52::declare_parameters(
 }
 }  // namespace tam::ocd::tire_models
 // MF6.2 steady combined-slip forces and moments, no turn-slip mode (TIR USE_MODE114).
-// Equations: Besselink et al., MF6.1 extensions; Pacejka4.E9--4.E75.
-// Reference attribution: THIRD_PARTY_LICENSES/MFeval_julia_SOURCE.md.
+// Equations: Pacejka, Tire and Vehicle Dynamics, 4.E9--4.E75; inflation pressure terms: Besselink, Schmeitz and
+// Pacejka 2010, DOI 10.1080/00423111003748088.
 namespace tam::ocd::tire_models
 {
 types::TireModelOutput MF52::evaluate62(types::TireModelInput const & u) const

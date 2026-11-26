@@ -1,6 +1,8 @@
-// MF6.2 radial/rolling equations: Pacejka/Besselink and MFeval.jl geometry.jl.
-// Reference implementation credit: MFeval.jl contributors (2026), MIT license;
-// see THIRD_PARTY_LICENSES/MFeval_julia_LICENSE.txt. No collider/ring dynamics.
+// Copyright 2026 TUM Autonomous Motorsport
+// MF6.2 radial and rolling equations (free and effective rolling radius, vertical force with speed, force and
+// camber corrections, rolling resistance moment): Besselink, Schmeitz and Pacejka 2010,
+// DOI 10.1080/00423111003748088; Pacejka, Tire and Vehicle Dynamics. The loaded-radius bisection, bottoming and
+// the airborne continuation are choices of this implementation. No collider/ring dynamics.
 #pragma once
 #include <cmath>
 
