@@ -1,4 +1,4 @@
-// Copyright 2026 Sascha Buettner
+// Copyright 2026 TUM Autonomous Motorsport
 // Exact derivatives of the point mass against central finite differences of its values.
 #include <cmath>
 #include <cstdio>

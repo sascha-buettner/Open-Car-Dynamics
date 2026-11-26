@@ -1,4 +1,4 @@
-// Copyright 2026 Sascha Buettner
+// Copyright 2026 TUM Autonomous Motorsport
 // Exact rollout sensitivities of the flagship model vs finite differences:
 //   flagship_ad_sensitivities <params.txt> <snapshots.csv> <row> <rows H> [brake MPa]
 // From the simulator snapshot <row>: H input rows of 0.1 s (steering request, throttle, front / rear brake

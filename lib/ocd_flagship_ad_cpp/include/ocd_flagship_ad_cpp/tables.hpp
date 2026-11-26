@@ -1,4 +1,4 @@
-// Copyright 2026 Sascha Buettner
+// Copyright 2026 TUM Autonomous Motorsport
 #pragma once
 // The simulator's table lookups (ocd_vehicle_dynamics_double_track suspension_table_2d.hpp, suspension_lookup.hpp),
 // templated on the scalar: the knot interval is chosen on the value, the interpolation (and the analytic derivative

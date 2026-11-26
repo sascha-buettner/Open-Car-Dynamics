@@ -1,4 +1,4 @@
-// Copyright 2026 Sascha Buettner
+// Copyright 2026 TUM Autonomous Motorsport
 // Verification of the differentiable flagship model against the simulator:
 //   flagship_ad_verify <params.txt> <snapshots.csv> <steps per row> [smooth eps]
 // snapshots.csv: one simulator record per row (Flagship.step_snapshot keys as the header, plus x/gear_request,

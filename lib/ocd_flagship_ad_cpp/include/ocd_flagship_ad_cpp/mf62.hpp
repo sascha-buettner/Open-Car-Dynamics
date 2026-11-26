@@ -1,4 +1,4 @@
-// Copyright 2026 Sascha Buettner
+// Copyright 2026 TUM Autonomous Motorsport
 #pragma once
 // MF6.2 steady combined-slip forces and moments as the simulator evaluates them (ocd_tire_models_cpp MF52::evaluate62,
 // FITTYP 62, no turn slip), templated on the scalar type; the non-smooth operations through Kinks.

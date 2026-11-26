@@ -1,4 +1,4 @@
-// Copyright 2026 Sascha Buettner
+// Copyright 2026 TUM Autonomous Motorsport
 #pragma once
 // The flagship vehicle (the simulator's vehicle without its communication handler) as one differentiable ODE:
 // a separate, templated re-implementation of the simulator's equations for the configuration the flagship runs

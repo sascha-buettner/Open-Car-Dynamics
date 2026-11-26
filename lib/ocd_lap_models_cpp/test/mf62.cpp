@@ -1,4 +1,4 @@
-// Copyright 2026 Sascha Buettner
+// Copyright 2026 TUM Autonomous Motorsport
 // The templated MF6.2 forces against MF52::evaluate (FITTYP 62) and its exact derivatives against
 // central finite differences. Coefficients: the public MF52 defaults, or 'NAME value' lines of a file given as
 // the first argument (applied to both).

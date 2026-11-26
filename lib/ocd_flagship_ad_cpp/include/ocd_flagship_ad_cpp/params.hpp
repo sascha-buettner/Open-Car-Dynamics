@@ -1,4 +1,4 @@
-// Copyright 2026 Sascha Buettner
+// Copyright 2026 TUM Autonomous Motorsport
 #pragma once
 // Parameters of the flagship vehicle (OCD double track with suspension kinematics tables, corner weights, damper
 // curves, end stops, heave elements, radial tire lookup with load memory and MF6.2 tires, aero attitude map,

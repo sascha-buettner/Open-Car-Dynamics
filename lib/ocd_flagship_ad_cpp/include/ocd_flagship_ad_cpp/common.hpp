@@ -1,4 +1,4 @@
-// Copyright 2026 Sascha Buettner
+// Copyright 2026 TUM Autonomous Motorsport
 #pragma once
 // Scalar helpers of the differentiable flagship model: any scalar type with the arithmetic / math of double
 // (double, point_mass::Dual2<N>, Dual1<N>). Every non-smooth operation of the simulator goes through these
