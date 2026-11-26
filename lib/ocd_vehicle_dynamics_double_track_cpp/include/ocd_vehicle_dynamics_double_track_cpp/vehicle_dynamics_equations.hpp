@@ -5,7 +5,7 @@
 
 #include <algorithm>
 #include <array>
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
 #include <chrono>
 #include <cstdint>
 #endif
@@ -35,7 +35,7 @@
 #include "tum_types_cpp/common.hpp"
 namespace tam::ocd::vehicle_dynamics
 {
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
 struct VehicleDynamicsStepTiming
 {
   double contact_us{0.}, surface_us{0.}, tire_us{0.};
@@ -357,7 +357,7 @@ class VehicleDynamicsDoubleTrackEqns
   double_per_wheel_t point_road_gx_{0, 0, 0, 0}, point_road_gy_{0, 0, 0, 0},
     point_road_h_{0, 0, 0, 0};
   FivePointContact contact_;
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   bool step_timing_enabled_{false};
   VehicleDynamicsStepTiming step_timing_{};
   using TimingClock = std::chrono::steady_clock;
@@ -421,7 +421,7 @@ class VehicleDynamicsDoubleTrackEqns
   void calculate_steering_load_torque_Nm();
   //
 public:
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   void begin_step_timing(bool enabled)
   {
     step_timing_enabled_ = enabled;

@@ -59,7 +59,7 @@ struct Apparent
 };
 
 /// Point mass on the 3D track in the curvilinear frame, s as the independent variable
-/// (mod_planning raceline_opt, gg_mode diamond, tire_utilization_model power_rows):
+/// (diamond-shaped gg constraint with power rows):
 ///
 ///   x = (V, n, chi, ax, ay),  u = (jx, jy)
 ///   dynamics      dx/ds and the integrands q_t (time) and q_reg (regularisation) of the objective

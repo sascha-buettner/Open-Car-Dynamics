@@ -88,7 +88,7 @@ void VehicleDynamicsDoubleTrackEqns<TireModelT, AeroModelT>::calculate_tire_spri
   point_road_gy_ = {0, 0, 0, 0};
   point_road_h_ = external_influences_.z_height_road_m;
   if (road_surface_ && p_.contact_enabled < .5) {
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
     const auto surface_start = step_timing_enabled_ ? TimingClock::now() : TimingClock::time_point{};
 #endif
     road_surface_->prepare(x_vec_[x::x_m], x_vec_[x::y_m], x_vec_[x::psi_rad]);
@@ -103,7 +103,7 @@ void VehicleDynamicsDoubleTrackEqns<TireModelT, AeroModelT>::calculate_tire_spri
       point_road_gx_[i] = q.gradient_x;
       point_road_gy_[i] = q.gradient_y;
     }
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
     if (step_timing_enabled_) {
       step_timing_.surface_us += elapsed_us(surface_start);
       step_timing_.surface_calls += 5;
@@ -236,12 +236,12 @@ void VehicleDynamicsDoubleTrackEqns<TireModelT, AeroModelT>::calculate_tire_spri
           const int as[4] = {
             x::alpha_tire_FL, x::alpha_tire_FR, x::alpha_tire_RL, x::alpha_tire_RR};
           const double mirror = i % 2 ? -1. : 1.;
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
           const auto tire_start = step_timing_enabled_ ? TimingClock::now() : TimingClock::time_point{};
 #endif
           const auto f = tire_models_[i].evaluate(
             {x_vec_[ks[i]], mirror * x_vec_[as[i]], std::max(normal, .001), gamma, pressure});
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
           if (step_timing_enabled_) {
             step_timing_.tire_us += elapsed_us(tire_start);
             ++step_timing_.tire_calls;
@@ -345,7 +345,7 @@ void VehicleDynamicsDoubleTrackEqns<TireModelT, AeroModelT>::calculate_local_roa
     if (!(std::isfinite(nonnegative) && nonnegative >= 0.))
       throw std::invalid_argument(
         "Contact geometry, damping and lateral coupling must be nonnegative and finite");
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   if (road_surface_) {
     const auto surface_start = step_timing_enabled_ ? TimingClock::now() : TimingClock::time_point{};
     road_surface_->prepare(x_vec_[x::x_m], x_vec_[x::y_m], x_vec_[x::psi_rad]);
@@ -432,13 +432,13 @@ void VehicleDynamicsDoubleTrackEqns<TireModelT, AeroModelT>::calculate_local_roa
       const double qx = x_vec_[x::x_m] + cp * bx - sp * by, qy = x_vec_[x::y_m] + sp * bx + cp * by;
       double h = external_influences_.z_height_road_m[w], dx = 0, dy = 0;
       if (road_surface_) {
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
         const auto surface_start = step_timing_enabled_ ? TimingClock::now() : TimingClock::time_point{};
 #endif
         const auto sample = road_surface_->tire_contact(
           qx, qy, x_vec_[x::psi_rad] + delta,
           w < 2 ? p_.enveloping_radius_f : p_.enveloping_radius_r, p_.contact_micro_radius);
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
         if (step_timing_enabled_) {
           step_timing_.surface_us += elapsed_us(surface_start);
           ++step_timing_.surface_calls;
@@ -523,11 +523,11 @@ void VehicleDynamicsDoubleTrackEqns<TireModelT, AeroModelT>::calculate_local_roa
           p_.force_conditioning_enabled > .5 ? p_.force_condition_kappa[w] : x_vec_[ks[w]];
         const double alpha =
           p_.force_conditioning_enabled > .5 ? p_.force_condition_alpha[w] : x_vec_[as[w]];
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
         const auto tire_start = step_timing_enabled_ ? TimingClock::now() : TimingClock::time_point{};
 #endif
         const auto force = tire_models_[w].evaluate({kappa, mirror * alpha, load, gamma, pressure});
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
         if (step_timing_enabled_) {
           step_timing_.tire_us += elapsed_us(tire_start);
           ++step_timing_.tire_calls;

@@ -3,7 +3,7 @@
 #pragma once
 #include <math.h>
 
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
 #include <chrono>
 #include <cstdint>
 #endif
@@ -40,7 +40,7 @@ class VehicleModel : public auxiliary::conditional_compilation::SaHelperVehicleM
 private:
   double integration_time_s_{0.};
   bool state_input_recording_{false};
-#ifdef EAV24_STEP_TIMING
+#ifdef OCD_STEP_TIMING
   struct StepTiming
   {
     double outer_us{0.}, integrator_us{0.}, refresh_us{0.}, ode_us{0.};

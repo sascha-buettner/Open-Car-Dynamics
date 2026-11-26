@@ -25,7 +25,7 @@ vertical-belt model remains a separate branch; steady MF6.2 alone is not a ring.
   Sample velocities include relative ring translation, camber and yaw motion.
 - The body planar mass matrix excludes ring translational mass and reference
   yaw inertia. Ring transverse inertia is removed from body roll/pitch inertia.
-  The iac_sim profile removes ring spin inertia from the wheel rotor inertia.
+  The vehicle's parameter profile removes ring spin inertia from the wheel rotor inertia.
   Partition guards reject nonpositive masses or inertia matrices.
 
 ## Structural and residual compliance
