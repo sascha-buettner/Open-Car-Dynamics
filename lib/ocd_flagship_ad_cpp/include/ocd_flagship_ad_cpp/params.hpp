@@ -122,6 +122,20 @@ struct Params
   std::vector<double> gear_table;
   EngineMaps engine;
 
+  /// Optimisation tire (not a simulator parameter; off unless a caller fits it with fit_slip_peaks, model.hpp): the
+  /// relaxed slips and the slips passed to the MF6.2 saturate smoothly at the pure-slip peaks, so the forces stay at
+  /// their peaks instead of dropping beyond them, and Eval::slip_excess prices the raw slips beyond slip_frac x peak.
+  struct SlipPeaks
+  {
+    bool enabled{false};
+    double slip_frac{1.0};
+    int order{8};  // saturation x / (1 + (x / pk)^order)^(1 / order), order even
+    // per wheel: the peak slips over the load, cubic in Fz [kN], for kappa > 0, kappa < 0, alpha > 0, alpha < 0
+    // (alpha in the MF's frame: right wheels mirrored)
+    std::array<std::array<std::array<double, 4>, 4>, 4> coef{};
+  };
+  SlipPeaks slip_peaks;
+
   static Params load(const std::string & path) { return load(ParamMap::load(path)); }
   static Params load(const ParamMap & m);
 };

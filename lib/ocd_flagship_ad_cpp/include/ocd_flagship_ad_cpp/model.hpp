@@ -18,8 +18,10 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #include "ocd_flagship_ad_cpp/common.hpp"
 #include "ocd_flagship_ad_cpp/mf62.hpp"
@@ -103,6 +105,7 @@ struct Eval
   std::array<T, 4> Fz{}, Fx{}, Fy{}, Mx{}, Mz{}, kappa_star{}, alpha_star{}, R_eff{}, res{};
   std::array<T, 4> delta{}, gamma{};  // effective steer angle and tire camber per wheel
   T ax{0.0}, ay{0.0}, omega_engine{0.0}, boost_kPa{0.0}, engine_torque{0.0};
+  T slip_excess{0.0};  // optimisation tire (Params::SlipPeaks): sum of the squared raw slip excesses
   int gear{1};
 };
 
@@ -124,6 +127,34 @@ inline T select(const T & x, const T & a, const T & b, const Kinks & k, double s
     return b + s * (a - b);
   }
   return value(x) > 0.0 ? a : b;
+}
+
+/// Optimisation tire: peak slip of coefficient set c at load F [N] (cubic in kN).
+template <class T>
+inline T peak_at(const std::array<double, 4> & c, const T & F)
+{
+  const T f = F / 1000.0;
+  return c[0] + f * (c[1] + f * (c[2] + f * c[3]));
+}
+
+/// The positive / negative peak blended smoothly across x = 0.
+template <class T>
+inline T peak_of(const std::array<double, 4> & pos, const std::array<double, 4> & neg, const T & x, const T & F)
+{
+  using std::tanh;
+  const T w = 0.5 * (1.0 + tanh(x / 0.002));
+  return peak_at(neg, F) + w * (peak_at(pos, F) - peak_at(neg, F));
+}
+
+/// x almost unchanged on [-pk, pk], approaching +-pk beyond it: x / (1 + (x / pk)^order)^(1 / order).
+template <class T>
+inline T saturate(const T & x, const T & pk, int order)
+{
+  using std::pow;
+  const T a2 = (x / pk) * (x / pk);
+  T an = a2;
+  for (int i = 2; i < order; i += 2) an = an * a2;
+  return x / pow(T(1.0 + an), 1.0 / order);
 }
 
 /// drivetrain lookup::interp1 / interp2 (clamped knots, linear / bilinear).
@@ -495,7 +526,14 @@ private:
       c.Fx = c.Fy = c.Mx = c.Mz = T(0.0);
     } else {
       const T load = vmax(F, T(p_.low_load_boundary), k, 1.0);
-      const TireOut<T> o = mf62(p_.tire[i], load, T(mirror * x[sx::alp + i]), x[sx::kap + i], s.tire_gamma[i], gauge, k);
+      T a_arg = mirror * x[sx::alp + i], k_arg = x[sx::kap + i];
+      if (p_.slip_peaks.enabled) {
+        const auto & c = p_.slip_peaks.coef[i];
+        const int n = p_.slip_peaks.order;
+        k_arg = detail::saturate(k_arg, detail::peak_of(c[0], c[1], k_arg, load), n);
+        a_arg = detail::saturate(a_arg, detail::peak_of(c[2], c[3], a_arg, load), n);
+      }
+      const TireOut<T> o = mf62(p_.tire[i], load, a_arg, k_arg, s.tire_gamma[i], gauge, k);
       const T low = F / load;
       const T mem = 1. - p_.load_memory_fraction +
                     p_.load_memory_fraction * vclamp(T(x[sx::cap + i] / F), 0., 1., k, 1e-3);
@@ -681,8 +719,22 @@ private:
       const T avx = vabs(s.Vtx[i], k, 1e-2);
       const T tl = length / vclamp(avx, p_.relax_long_vmin, p_.relax_long_vmax, k, 1e-2);
       const T ta = p_.relax_lat_length / vclamp(avx, p_.relax_lat_vmin, p_.relax_lat_vmax, k, 1e-2);
-      dx[sx::kap + i] = (out.kappa_star[i] - kap) / tl;
-      dx[sx::alp + i] = (out.alpha_star[i] - x[sx::alp + i]) / ta;
+      T k_in = out.kappa_star[i], a_in = out.alpha_star[i];
+      if (p_.slip_peaks.enabled) {
+        // optimisation tire: the relaxed slips follow the saturated raw slips; the raw excess is priced
+        const auto & c = p_.slip_peaks.coef[i];
+        const double mirror = i % 2 ? -1.0 : 1.0, f = p_.slip_peaks.slip_frac;
+        const int n = p_.slip_peaks.order;
+        const T F = vmax(out.Fz[i], T(p_.low_load_boundary), k, 1.0);
+        const T am = mirror * a_in;
+        const T kpk = detail::peak_of(c[0], c[1], k_in, F), apk = detail::peak_of(c[2], c[3], am, F);
+        const T ek = vmax(T(vabs(k_in, k, 1e-1) - f * kpk), T(0.0), k, 1e-1);
+        const T ea = vmax(T(vabs(am, k, 1e-1) - f * apk), T(0.0), k, 1e-1);
+        out.slip_excess = out.slip_excess + ek * ek + ea * ea;
+        k_in = detail::saturate(k_in, kpk, n), a_in = mirror * detail::saturate(am, apk, n);
+      }
+      dx[sx::kap + i] = (k_in - kap) / tl;
+      dx[sx::alp + i] = (a_in - x[sx::alp + i]) / ta;
       // load memory
       const T diff = out.Fz[i] - x[sx::cap + i];
       dx[sx::cap + i] = diff * detail::select(diff, T(1.0 / p_.load_memory_build_tau), T(1.0 / p_.load_memory_release_tau), k, 100.0);
@@ -924,5 +976,58 @@ void Model<T>::xdot(const T * x, const Input<T> & u, Eval<T> & out, std::array<d
   }
   if (guess) *guess = F;
   assemble(x, u, pre, Fz, out);
+}
+
+/// Optimisation tire (Params::SlipPeaks): scan each wheel's pure-slip force peaks over the load (its gauge pressure,
+/// zero camber, MF frame), fit them as cubics in Fz [kN] and enable the saturation with the given excess threshold
+/// (fraction of the peak) and saturation order (even).
+inline void fit_slip_peaks(Params & p, double slip_frac, int order)
+{
+  if (order < 2 || order % 2) throw std::invalid_argument("fit_slip_peaks: order must be even and >= 2");
+  const Kinks exact{};
+  for (int i = 0; i < 4; ++i) {
+    const double gauge = p.inflation[i] - p.atmosphere;
+    std::vector<double> fz;
+    std::array<std::vector<double>, 4> pk;
+    for (double F = 500.0; F <= 12000.0; F += 250.0) {
+      double best[4] = {0.0, 0.0, 0.0, 0.0}, arg[4] = {0.0, 0.0, 0.0, 0.0};
+      for (int j = 1; j <= 800; ++j) {
+        const double x = 0.0005 * j;
+        const double fx_p = mf62(p.tire[i], F, 0.0, x, 0.0, gauge, exact).Fx;
+        const double fx_m = -mf62(p.tire[i], F, 0.0, -x, 0.0, gauge, exact).Fx;
+        const double fy_p = std::abs(mf62(p.tire[i], F, x, 0.0, 0.0, gauge, exact).Fy);
+        const double fy_m = std::abs(mf62(p.tire[i], F, -x, 0.0, 0.0, gauge, exact).Fy);
+        const double v[4] = {fx_p, fx_m, fy_p, fy_m};
+        for (int c = 0; c < 4; ++c)
+          if (v[c] > best[c]) best[c] = v[c], arg[c] = x;
+      }
+      fz.push_back(F / 1000.0);
+      for (int c = 0; c < 4; ++c) pk[c].push_back(std::min(arg[c], 0.25));
+    }
+    // least squares cubic in kN (normal equations)
+    for (int c = 0; c < 4; ++c) {
+      double A[4][5] = {};
+      for (std::size_t r = 0; r < fz.size(); ++r) {
+        double b[4] = {1.0, fz[r], fz[r] * fz[r], fz[r] * fz[r] * fz[r]};
+        for (int a = 0; a < 4; ++a) {
+          for (int d = 0; d < 4; ++d) A[a][d] += b[a] * b[d];
+          A[a][4] += b[a] * pk[c][r];
+        }
+      }
+      for (int a = 0; a < 4; ++a)
+        for (int r = a + 1; r < 4; ++r) {
+          const double m = A[r][a] / A[a][a];
+          for (int d = a; d < 5; ++d) A[r][d] -= m * A[a][d];
+        }
+      std::array<double, 4> coef{};
+      for (int a = 3; a >= 0; --a) {
+        double acc = A[a][4];
+        for (int d = a + 1; d < 4; ++d) acc -= A[a][d] * coef[d];
+        coef[a] = acc / A[a][a];
+      }
+      p.slip_peaks.coef[i][c] = coef;
+    }
+  }
+  p.slip_peaks.enabled = true, p.slip_peaks.slip_frac = slip_frac, p.slip_peaks.order = order;
 }
 }  // namespace tam::ocd::flagship_ad

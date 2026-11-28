@@ -228,6 +228,7 @@ struct FullVehicleParams
   double w_slip{0.0}, slip_frac{0.95};
   double w_p_rate{1e-4}, w_throttle_rate{1e-4};  // (100 bar/s)^2, (1/s)^2
   double shift_width_m{1.5};  // gear ratio blends over this distance at a shift
+  double cut_drag_scale{1.0};  // shift cuts (set_cuts): the ECU cut's drag torque = scale x the fuel-cut torque
 
   static FullVehicleParams from_map(const std::map<std::string, double> & v);
 };
@@ -280,6 +281,30 @@ public:
   {
     for (int i = 0; i < npath; ++i) lb[i] = ub[i] = 0.0;
     for (int i = 0; i < 4; ++i) ub[kRowLoad + i] = 1e20;
+  }
+
+  /// Prescribed shift cuts over s (e.g. the flagship's shift windows at the plan's speed), linear between the
+  /// samples (ascending s in [0, lap)): ratio_cut zeroes the engine torque, ecu_cut blends it to the drag torque,
+  /// boost_cut lowers the turbo's spool target by that fraction. Empty: no cuts.
+  void set_cuts(std::vector<double> s, std::vector<double> ratio_cut, std::vector<double> ecu_cut,
+                std::vector<double> boost_cut)
+  {
+    if (s.size() != ratio_cut.size() || s.size() != ecu_cut.size() || s.size() != boost_cut.size())
+      throw std::invalid_argument("set_cuts");
+    cs_ = std::move(s), crc_ = std::move(ratio_cut), cec_ = std::move(ecu_cut), cbc_ = std::move(boost_cut);
+  }
+  /// The cuts at s (zero without set_cuts).
+  void cuts(double s, double & rc, double & ec, double & bc) const
+  {
+    rc = ec = bc = 0.0;
+    if (cs_.size() < 2) return;
+    const double sm = lap_ > 0.0 ? s - lap_ * std::floor(s / lap_) : s;
+    if (sm <= cs_.front() || sm >= cs_.back()) return;
+    const std::size_t i = static_cast<std::size_t>(std::upper_bound(cs_.begin(), cs_.end(), sm) - cs_.begin());
+    const double w = (sm - cs_[i - 1]) / (cs_[i] - cs_[i - 1]);
+    rc = crc_[i - 1] + w * (crc_[i] - crc_[i - 1]);
+    ec = cec_[i - 1] + w * (cec_[i] - cec_[i - 1]);
+    bc = cbc_[i - 1] + w * (cbc_[i] - cbc_[i - 1]);
   }
 
   /// Continuation of the slip penalty (weight, threshold as a fraction of the peak).
@@ -447,10 +472,17 @@ public:
     const T rpm = omega_ax * i_tot * (30.0 / M_PI);
     const T thr_pct = 100.0 * x[kThr];
     const T boost = 100.0 * (x[kCore] + x[kDef]);  // kPa
-    const T T_eng = chain_local<3>(
+    T T_eng = chain_local<3>(
       [&](const auto & z) { return P.engine.torque(z[0], z[1], z[2]); }, std::array<T, 3>{rpm, thr_pct, boost});
-    const T target = chain_local<2>(
+    T target = chain_local<2>(
       [&](const auto & z) { return P.engine.boost_target(z[0], z[1]); }, std::array<T, 2>{thr_pct, rpm});
+    double cut_r, cut_e, cut_b;
+    cuts(t.s, cut_r, cut_e, cut_b);
+    if (cut_r > 0.0 || cut_e > 0.0) {
+      const T drag = P.cut_drag_scale * P.engine.fuel_cut_Nm(rpm);
+      T_eng = ((1.0 - cut_e) * T_eng + cut_e * drag) * (1.0 - cut_r);
+    }
+    target = target * (1.0 - cut_b);
     const T T_trans = T_eng * i_tot * P.efficiency;
     const T lock = P.lsd_lock_coast + (P.lsd_lock_drive - P.lsd_lock_coast) * sstep(T_trans, 20.0);
     const T cap = smax(T(lock * sabs(T_trans, 1.0)), T(P.lsd_preload), 10.0);
@@ -576,6 +608,7 @@ private:
   std::vector<double> gs_;
   std::vector<int> gg_;
   double lap_{0.0};
+  std::vector<double> cs_, crc_, cec_, cbc_;
 };
 
 inline FullVehicleParams FullVehicleParams::from_map(const std::map<std::string, double> & v)
@@ -636,6 +669,7 @@ inline FullVehicleParams FullVehicleParams::from_map(const std::map<std::string,
   p.brake_Nm_per_bar = get("brake_Nm_per_bar"), p.p_max_bar = get("p_max_bar");
   p.throttle_min = get("throttle_min"), p.throttle_max = get("throttle_max");
   p.w_slip = opt("w_slip", p.w_slip), p.slip_frac = opt("slip_frac", p.slip_frac);
+  p.cut_drag_scale = opt("eng.shift_cut_drag_scale", p.cut_drag_scale);
   p.w_p_rate = opt("w_p_rate", p.w_p_rate), p.w_throttle_rate = opt("w_throttle_rate", p.w_throttle_rate);
   p.shift_width_m = opt("shift_width_m", p.shift_width_m);
   return p;
