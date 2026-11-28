@@ -105,6 +105,8 @@ struct Params
   std::array<std::array<RadialNode, 128>, 2> radial_nodes;
   // aero
   double air_density, A, c_d, c_l, d_aero_center_cog;
+  std::vector<double> cl_speed, cl_delta;            // lift coefficient increment over the speed (linear, clamped)
+  std::vector<double> center_pitch, center_shift;    // aero centre translation over the pitch angle
   double att_lift_gain, att_center_gain, att_unsteady_gain, att_reference_z, att_wheelbase, att_front_distance,
     att_lift_front_gradient, att_lift_rear_gradient, att_balance_front_gradient, att_balance_rear_gradient,
     att_lift_delta_min, att_lift_delta_max, att_balance_delta_min, att_balance_delta_max, att_minimum_speed;
@@ -170,13 +172,10 @@ inline Params Params::load(const ParamMap & m)
   require(ti + "fy_radial.mode", 1), require(ti + "fy_relaxation.strength", 0);
   require(ti + "contact.enabled", 0), require(ti + "contact.belt.enabled", 0), require(ti + "sidewall.enabled", 0);
   require(ti + "mfschwift.enabled", 0), require(ti + "force_conditioning.enabled", 0);
-  require(ae + "attitude_map.enabled", 1), require(dt + "brake_actuator.external_pressure", 1);
+  require(dt + "brake_actuator.external_pressure", 1);
   require(dt + "brake_pressure_noise.scale", 0), require("steering_actuator.use_damped_pt2", 1);
   for (double f : m.vec("steering_actuator.ackermann.fraction"))
     if (f != 0.0) throw std::invalid_argument("flagship_ad: Ackermann split not supported");
-  for (const char * n : {"c_l_velocity_scaling.delta_c_l", "pitch_aero_center_translation.aero_center_translation_m"})
-    for (double v : m.vec(ae + n))
-      if (v != 0.0) throw std::invalid_argument(std::string("flagship_ad: aero table not supported: ") + n);
   {
     const auto mu = m.vec(dt + "brake_friction_coeff");
     if (mu.size() != 1) throw std::invalid_argument("flagship_ad: brake friction must be a single entry (hot)");
@@ -294,17 +293,32 @@ inline Params Params::load(const ParamMap & m)
 
   p.air_density = m.get(ae + "air_density_kgpm3"), p.A = m.get(ae + "A_m2"), p.c_d = m.get(ae + "c_d");
   p.c_l = m.get(ae + "c_l"), p.d_aero_center_cog = m.get(ae + "d_aero_center_cog_m");
+  p.cl_speed = m.vec(ae + "c_l_velocity_scaling.vel_mps"), p.cl_delta = m.vec(ae + "c_l_velocity_scaling.delta_c_l");
+  p.center_pitch = m.vec(ae + "pitch_aero_center_translation.pitch_rad");
+  p.center_shift = m.vec(ae + "pitch_aero_center_translation.aero_center_translation_m");
+  if (p.cl_speed.size() != p.cl_delta.size() || p.center_pitch.size() != p.center_shift.size() || p.cl_speed.empty() ||
+      p.center_pitch.empty())
+    throw std::invalid_argument("flagship_ad: aero tables");
   const std::string at = ae + "attitude_map.";
-  p.att_lift_gain = m.get(at + "lift_gain"), p.att_center_gain = m.get(at + "center_gain");
-  p.att_unsteady_gain = m.get(at + "unsteady_gain"), p.att_reference_z = m.get(at + "reference_z_m");
-  p.att_wheelbase = m.get(at + "wheelbase_m"), p.att_front_distance = m.get(at + "front_distance_m");
-  p.att_lift_front_gradient = m.get(at + "lift_front_gradient_per_m");
-  p.att_lift_rear_gradient = m.get(at + "lift_rear_gradient_per_m");
-  p.att_balance_front_gradient = m.get(at + "balance_front_gradient_per_m");
-  p.att_balance_rear_gradient = m.get(at + "balance_rear_gradient_per_m");
-  p.att_lift_delta_min = m.get(at + "lift_delta_min"), p.att_lift_delta_max = m.get(at + "lift_delta_max");
-  p.att_balance_delta_min = m.get(at + "balance_delta_min"), p.att_balance_delta_max = m.get(at + "balance_delta_max");
-  p.att_minimum_speed = m.get(at + "minimum_speed_mps");
+  if (m.get(at + "enabled") < 0.5) {
+    // attitude map off: lift and balance independent of the attitude (the gains zero, the map's geometry unused)
+    p.att_lift_gain = p.att_center_gain = p.att_unsteady_gain = p.att_reference_z = 0.0;
+    p.att_wheelbase = 1.0, p.att_front_distance = 0.5, p.att_minimum_speed = 1.0;
+    p.att_lift_front_gradient = p.att_lift_rear_gradient = 0.0;
+    p.att_balance_front_gradient = p.att_balance_rear_gradient = 0.0;
+    p.att_lift_delta_min = p.att_balance_delta_min = -1.0, p.att_lift_delta_max = p.att_balance_delta_max = 1.0;
+  } else {
+    p.att_lift_gain = m.get(at + "lift_gain"), p.att_center_gain = m.get(at + "center_gain");
+    p.att_unsteady_gain = m.get(at + "unsteady_gain"), p.att_reference_z = m.get(at + "reference_z_m");
+    p.att_wheelbase = m.get(at + "wheelbase_m"), p.att_front_distance = m.get(at + "front_distance_m");
+    p.att_lift_front_gradient = m.get(at + "lift_front_gradient_per_m");
+    p.att_lift_rear_gradient = m.get(at + "lift_rear_gradient_per_m");
+    p.att_balance_front_gradient = m.get(at + "balance_front_gradient_per_m");
+    p.att_balance_rear_gradient = m.get(at + "balance_rear_gradient_per_m");
+    p.att_lift_delta_min = m.get(at + "lift_delta_min"), p.att_lift_delta_max = m.get(at + "lift_delta_max");
+    p.att_balance_delta_min = m.get(at + "balance_delta_min"), p.att_balance_delta_max = m.get(at + "balance_delta_max");
+    p.att_minimum_speed = m.get(at + "minimum_speed_mps");
+  }
 
   const std::string sa = "steering_actuator.";
   p.steer_omega = 2.0 * M_PI * m.get(sa + "natural_frequency_hz"), p.steer_damping = m.get(sa + "damping_ratio");

@@ -654,7 +654,8 @@ private:
       const T &vx = x[sx::vx], &vy = x[sx::vy];
       const double q = 0.5 * p_.c_d * p_.air_density * p_.A;
       aero_x = -q * vx * vabs(vx, k, 1e-2), aero_y = -q * vy * vabs(vy, k, 1e-2);
-      aero_z = 0.5 * p_.c_l * p_.air_density * p_.A * vx * vx;
+      // lift: the coefficient's increment over the speed (table, linear, clamped)
+      aero_z = 0.5 * (p_.c_l + detail::interp1(p_.cl_speed, p_.cl_delta, vx)) * p_.air_density * p_.A * vx * vx;
       auto bound = [&](const T & v, double lo, double hi) -> T {
         if (k.smooth) {
           // C1 at 0 already; blend the two branch scales smoothly
@@ -672,7 +673,8 @@ private:
       const T balance = bound(T(p_.att_balance_front_gradient * hf + p_.att_balance_rear_gradient * hr),
                               p_.att_balance_delta_min, p_.att_balance_delta_max);
       aero_z = aero_z * (1. + p_.att_lift_gain * lift);
-      aero_my = -aero_z * (p_.d_aero_center_cog + p_.att_center_gain * p_.att_wheelbase * balance);
+      aero_my = -aero_z * (p_.d_aero_center_cog + detail::interp1(p_.center_pitch, p_.center_shift, x[sx::theta]) +
+                           p_.att_center_gain * p_.att_wheelbase * balance);
     }
     // body forces and torques (kinematics branch)
     T Fx = aero_x, Fy = aero_y, Fzb = aero_z - p_.m_sprung * G;
