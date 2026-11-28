@@ -150,6 +150,10 @@ struct Kinks
 {
   bool smooth{false};
   double eps{1e-3};  // width of the smooth replacements, in the units of their argument (scaled by callers)
+  // width of the drivetrain's event switches (fuel-cut lift and delay, the shift torque cut) when it differs from
+  // eps (< 0: eps); optimisation models widen the shape kinks (dampers, load memory, LSD) but not these thresholds
+  double event_eps{-1.0};
+  Kinks event() const { return Kinks{smooth, event_eps > 0.0 ? event_eps : eps, -1.0}; }
 };
 
 template <class T>

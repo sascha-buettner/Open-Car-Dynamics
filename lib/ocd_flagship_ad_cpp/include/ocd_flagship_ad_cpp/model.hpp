@@ -17,6 +17,7 @@
 
 #include <array>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <type_traits>
 
@@ -87,6 +88,12 @@ struct Input
   int gear_request{0};     // >= 1: shift request, else gear_desired
   double t_up{10.0}, t_down{10.0};  // time since the last up- / downshift request [s] (ECU shift cut)
   bool push_to_pass{false};
+  // Prescribed shift (optimisation models; off while ratio_target is NaN): the gearbox ratio target and the shift's
+  // cuts as given weights in [0, 1] instead of the gear request logic and its state-triggered switches. ratio_cut
+  // zeroes the engine torque (the cut while the ratio is off target), ecu_cut blends it to the drag torque (the ECU
+  // shift cut), boost_cut is the turbo's shift cut depth; the cut-hold states stand still.
+  double ratio_target{std::numeric_limits<double>::quiet_NaN()};
+  T ratio_cut{0.0}, ecu_cut{0.0}, boost_cut{0.0};
 };
 
 template <class T>
@@ -678,7 +685,7 @@ private:
       dx[sx::alp + i] = (out.alpha_star[i] - x[sx::alp + i]) / ta;
       // load memory
       const T diff = out.Fz[i] - x[sx::cap + i];
-      dx[sx::cap + i] = diff * detail::select(diff, T(1.0 / p_.load_memory_build_tau), T(1.0 / p_.load_memory_release_tau), k, 1.0);
+      dx[sx::cap + i] = diff * detail::select(diff, T(1.0 / p_.load_memory_build_tau), T(1.0 / p_.load_memory_release_tau), k, 100.0);
     }
     // steering
     dx[sx::steer_pos] = s.steer_dpos, dx[sx::steer_vel] = s.steer_acc;
@@ -708,7 +715,8 @@ private:
     out.gear = gear;
     const int n_gears = static_cast<int>(p_.gear_table.size());
     const int request = std::clamp(u.gear_request >= 1 ? u.gear_request : u.gear_desired, 1, n_gears);
-    const double shift_request = request > gear ? 1.0 : (request < gear ? -1.0 : 0.0);
+    const bool prescribed = !std::isnan(u.ratio_target);
+    const double shift_request = prescribed ? 0.0 : (request > gear ? 1.0 : (request < gear ? -1.0 : 0.0));
     // identified boost (evaluate_boost); the simulator's learned boost residual is not part of the model
     const T * b = x + sx::boost;
     T boost_kPa;
@@ -728,7 +736,7 @@ private:
       }
       const bool up = shift_request > 0.5, down = shift_request < -0.5;
       const double cut_up = (up || value(b[6]) > 0.0) ? 1.0 : 0.0, cut_down = (down || value(b[7]) > 0.0) ? 1.0 : 0.0;
-      const double shift_cut = std::clamp(e.cut_depth_up * cut_up + e.cut_depth_down * cut_down, 0.0, 1.0);
+      const T shift_cut = prescribed ? u.boost_cut : T(std::clamp(e.cut_depth_up * cut_up + e.cut_depth_down * cut_down, 0.0, 1.0));
       boost_kPa = vclamp(T(b[3] + b[4]), e.pressure_min, e.pressure_max, k, 1e-1);
       const T error = boost_kPa - aim;
       const T limit = vmax(capacity, T(0.0), k, 1e-1);
@@ -768,6 +776,7 @@ private:
       const double fall_rate = 1.0 / std::max(e.cut_extend_s, 1e-3);
       dx[sx::boost + 6] = up ? T((1.0 - b[6]) / e.cut_hold_rise_time_s) : (value(b[6]) > 0.0 ? T(-fall_rate) : T(0.0));
       dx[sx::boost + 7] = down ? T((1.0 - b[7]) / e.cut_hold_rise_time_s) : (value(b[7]) > 0.0 ? T(-fall_rate) : T(0.0));
+      if (prescribed) dx[sx::boost + 6] = dx[sx::boost + 7] = T(0.0);
     }
     out.boost_kPa = boost_kPa;
     // engine torque input (crank_torque_Nm)
@@ -785,21 +794,21 @@ private:
     T m_input = crank(rpm, thr_pct, boost_kPa, fuel_cut);
     if (k.smooth) {
       // the overrun fuel cut blended in over the timer (width 10 ms around the delay)
-      const T on = detail::select(T(x[sx::overrun] - e.fuel_cut_delay_s), T(1.0), T(0.0), k, 10.0);
+      const T on = detail::select(T(x[sx::overrun] - e.fuel_cut_delay_s), T(1.0), T(0.0), k.event(), 10.0);
       m_input = crank(rpm, thr_pct, boost_kPa, false) * (1.0 - on) + crank(rpm, thr_pct, boost_kPa, true) * on;
     }
     const bool slipping = value(x[sx::w_dec]) > value(coupled);
     if (slipping && value(coupled) < p_.engine_decoupled_scale_max_omega) m_input = m_input * p_.engine_decoupled_torque_scale;
     const T w_dec_input = detail::interp1(e.launch_thr, e.launch_rpm, thr_pct) * (M_PI / 30.0);
-    const double i_target = p_.gear_table.at(u.gear_desired - 1);
+    const double i_target = prescribed ? u.ratio_target : p_.gear_table.at(u.gear_desired - 1);
     const double w2 = p_.gear_pt2_omega;
     dx[sx::i_cur] = x[sx::i_rate];
     dx[sx::i_rate] = w2 * w2 * (i_target - x[sx::i_cur]) - 2.0 * p_.gear_pt2_damping * w2 * x[sx::i_rate];
     dx[sx::m_eng] = (m_input - x[sx::m_eng]) / p_.T_engine_torque;
     if (k.smooth) {
       // overrun timer: counting while lifted (fuel_cut_throttle_max, fuel_cut_rpm_min), else reset (smooth switch)
-      const T lifted = detail::select(T(e.fuel_cut_throttle_max - thr_pct), T(1.0), T(0.0), k, 100.0) *
-                       detail::select(T(rpm - e.fuel_cut_rpm_min), T(1.0), T(0.0), k, 1e4);
+      const T lifted = detail::select(T(e.fuel_cut_throttle_max - thr_pct), T(1.0), T(0.0), k.event(), 100.0) *
+                       detail::select(T(rpm - e.fuel_cut_rpm_min), T(1.0), T(0.0), k.event(), 1e4);
       dx[sx::overrun] = lifted + (1.0 - lifted) * (-x[sx::overrun] / e.fuel_cut_timer_reset_s);
     } else {
       dx[sx::overrun] = (value(thr_pct) <= e.fuel_cut_throttle_max && value(rpm) >= e.fuel_cut_rpm_min)
@@ -810,14 +819,21 @@ private:
     T I_rear = T(2.0 * p_.I_wheel_rear);
     if (!slipping) I_rear = I_rear + (x[sx::i_cur] * p_.transmission_ratio) * (x[sx::i_cur] * p_.transmission_ratio) * p_.I_engine;
     std::array<T, 4> brake;
-    for (int i = 0; i < 4; ++i) brake[i] = vmax(u.p[i], T(0.0), k, 1e2) * p_.brake_moment_per_Pa;
+    for (int i = 0; i < 4; ++i) brake[i] = vmax(u.p[i], T(0.0), k, 1e4) * p_.brake_moment_per_Pa;
     const bool in_shifting = std::abs((i_target - value(x[sx::i_cur])) / i_target) > 0.1;
     T engine_torque = x[sx::m_eng];
-    if (shift_cut_active) engine_torque = e.shift_cut_drag_scale * crank(rpm, T(0.0), T(0.0), true);
-    if (k.smooth) {
+    if (prescribed) {
+      const T drag = e.shift_cut_drag_scale * crank(rpm, T(0.0), T(0.0), true);
+      engine_torque = ((1.0 - u.ecu_cut) * engine_torque + u.ecu_cut * drag) * (1.0 - u.ratio_cut);
+    } else if (shift_cut_active) {
+      engine_torque = e.shift_cut_drag_scale * crank(rpm, T(0.0), T(0.0), true);
+    }
+    if (prescribed) {
+      // the cuts are inputs
+    } else if (k.smooth) {
       // torque cut while the ratio is more than 10 % off its target: smooth over 1 % of the ratio
       const T rel = vabs(T((i_target - x[sx::i_cur]) / i_target), k, 1e-2);
-      engine_torque = engine_torque * detail::select(T(0.1 - rel), T(1.0), T(0.0), k, 10.0);
+      engine_torque = engine_torque * detail::select(T(0.1 - rel), T(1.0), T(0.0), k.event(), 10.0);
     } else if (in_shifting) {
       engine_torque = T(0.0);
     }
@@ -828,9 +844,9 @@ private:
     const T trans = clutch * x[sx::i_cur] * p_.transmission_ratio * p_.drivetrain_efficiency;
     const T w_mean = (x[sx::w_fl] + x[sx::w_fr] + 2.0 * x[sx::w_ax]) / 4.0;
     const T I_low = vmax(T(0.0), T(p_.low_speed_inertia_scale * p_.I_wheel_rear * (1.0 - w_mean / p_.low_speed_inertia_omega)), k, 1e-3);
-    const T lsd_ratio = detail::select(trans, T(p_.LSD_lock_drive), T(p_.LSD_lock_coast), k, 1.0);
-    const T capacity = lsd_ratio * (p_.LSD_coast_magnitude ? vabs(trans, k, 1.0) : trans);
-    const T lsd = tanh(x[sx::w_df]) * vmax(T(p_.LSD_preload), capacity, k, 1.0);
+    const T lsd_ratio = detail::select(trans, T(p_.LSD_lock_drive), T(p_.LSD_lock_coast), k, 100.0);
+    const T capacity = lsd_ratio * (p_.LSD_coast_magnitude ? vabs(trans, k, 100.0) : trans);
+    const T lsd = tanh(x[sx::w_df]) * vmax(T(p_.LSD_preload), capacity, k, 10.0);
     std::array<T, 4> load;
     for (int i = 0; i < 4; ++i) load[i] = (out.Fx[i] + out.Fz[i] * p_.c_rr) * out.R_eff[i];
     dx[sx::w_fl] = (-load[0] - brake[0]) / (p_.I_wheel_front + I_low);
