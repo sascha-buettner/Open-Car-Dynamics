@@ -107,6 +107,7 @@ class VehicleDynamicsDoubleTrackEqns
     double_per_wheel_t inflation_reference_absolute_Pa{1.0, 1.0, 1.0, 1.0};
     double kinematics_enabled{1.0}, corner_weights_enabled{1.0}, material_velocity_enabled{1.0};
     double_per_wheel_t corner_weights_kg{1.0, 1.0, 1.0, 1.0};
+    double rack_travel_per_steering_angle_m_per_rad{};
     std::vector<double> kinematic_travel{1.0, 1.0}, kinematic_mean_angle{1.0, 1.0},
       kinematic_rack{1.0, 1.0};
     SuspensionMap2D kinematic_front{}, kinematic_rear{};
