@@ -229,6 +229,8 @@ struct FullVehicleParams
   double w_p_rate{1e-4}, w_throttle_rate{1e-4};  // (100 bar/s)^2, (1/s)^2
   double shift_width_m{1.5};  // gear ratio blends over this distance at a shift
   double cut_drag_scale{1.0};  // shift cuts (set_cuts): the ECU cut's drag torque = scale x the fuel-cut torque
+  bool rpm_row{false};         // engine-speed row (rev limit - rpm_margin - rpm >= 0); off: the row is constant
+  double rpm_margin{0.0};
 
   static FullVehicleParams from_map(const std::map<std::string, double> & v);
 };
@@ -243,7 +245,7 @@ struct FullVehicleParams
 ///   u = (steer_rate, throttle_rate, p_rate_1..nb, ax_lt, ay_lt)
 ///       rates of the steering, throttle and pressures (free, priced in the objective); the specific forces of the
 ///       quasi-static load transfer (algebraic, rows tie them to the forces)
-///   path (= 0): ax_lt, ay_lt - the specific forces; (>= 0): Fz - Fz_min per wheel
+///   path (= 0): ax_lt, ay_lt - the specific forces; (>= 0): Fz - Fz_min per wheel, the engine-speed margin (set_rpm_row)
 ///
 /// Wheels: tire slips from the wheel speeds; beyond the load-dependent peak the slip and slip angle passed to the
 /// MF6.2 saturate smoothly (the force stays at the peak, the combined coupling remains) and a penalty prices the
@@ -262,8 +264,8 @@ public:
   static constexpr int kSteerRate = 0, kThrRate = 1, kPRate = 2, kAxLt = 2 + nb, kAyLt = 3 + nb;
   static constexpr int nu = 4 + nb;
   static constexpr int nz = nx + nu;
-  static constexpr int kRowAx = 0, kRowAy = 1, kRowLoad = 2;
-  static constexpr int npath = 6;
+  static constexpr int kRowAx = 0, kRowAy = 1, kRowLoad = 2, kRowRpm = 6;
+  static constexpr int npath = 7;
   using Wheels = lap_models::Wheels;
 
   explicit FullVehicle(FullVehicleParams p) : p_(std::move(p)) { build_peaks(); }
@@ -281,6 +283,7 @@ public:
   {
     for (int i = 0; i < npath; ++i) lb[i] = ub[i] = 0.0;
     for (int i = 0; i < 4; ++i) ub[kRowLoad + i] = 1e20;
+    ub[kRowRpm] = 1e20;
   }
 
   /// Prescribed shift cuts over s (e.g. the flagship's shift windows at the plan's speed), linear between the
@@ -309,6 +312,8 @@ public:
 
   /// Continuation of the slip penalty (weight, threshold as a fraction of the peak).
   void set_slip(double w_slip, double slip_frac) { p_.w_slip = w_slip, p_.slip_frac = slip_frac; }
+  /// The engine-speed row on / off (rev limit - margin).
+  void set_rpm_row(bool on, double margin) { p_.rpm_row = on, p_.rpm_margin = margin; }
   const std::vector<double> & gear_s() const { return gs_; }
   const std::vector<int> & gear_g() const { return gg_; }
 
@@ -470,6 +475,7 @@ public:
     const double r_stat[4] = {P.r_f, P.r_f, P.r_r, P.r_r};
     const T omega_ax = x[kVwAx] / P.r_r;
     const T rpm = omega_ax * i_tot * (30.0 / M_PI);
+    path[kRowRpm] = P.rpm_row ? T((P.engine.rev_limit_rpm - P.rpm_margin - rpm) / 1000.0) : T(1.0);
     const T thr_pct = 100.0 * x[kThr];
     const T boost = 100.0 * (x[kCore] + x[kDef]);  // kPa
     T T_eng = chain_local<3>(
