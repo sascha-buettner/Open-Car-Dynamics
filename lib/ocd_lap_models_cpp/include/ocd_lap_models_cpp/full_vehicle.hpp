@@ -407,6 +407,8 @@ public:
     const T vx2 = vx * vx;
     const T F_drag = 0.5 * q0.rho * q0.CDA * vx2;
     const T ax_g = ax_lt * (q0.m / kGravity);
+    T aero_axle[2] = {T(0.0), T(0.0)};
+    if (q0.aero_law) aero_law_axles(q0, vx, ax_lt, ay_lt, aero_axle[0], aero_axle[1]);
     T Fz[4];
     for (int i = 0; i < 4; ++i) {
       const int a_i = i / 2;
@@ -417,7 +419,7 @@ public:
               s_i * q0.m * ay_lt *
                 (q0.k_lat[a_i] + q0.k_lat_v[a_i] * vx2 / 1000.0 + q0.k_lat_2[a_i] * ay_lt * ay_lt / 100.0) +
               d_i * (q0.w1 * delta + q0.w3 * delta * delta * delta) + q0.q_ay2[a_i] * ay_lt * ay_lt -
-              s_i * q0.x_axay[a_i] * ax_g * ay_lt;
+              s_i * q0.x_axay[a_i] * ax_g * ay_lt + 0.5 * aero_axle[a_i];
       path[kRowLoad + i] = (Fz[i] - q0.Fz_min) / 1000.0;
     }
     const double xw[4] = {q0.a, q0.a, -b, -b};

@@ -41,6 +41,12 @@ Dual2<N> lookup(const SmoothTable1D & t, const Dual2<N> & x)
 ///          + d_i (w1 delta + w3 delta^3) + q_axle ay^2 - s_i x_axle m ax ay / g
 ///   gamma_i = camber_i . (1, ay, ay^2, ay^3, ax, vx^2, ay vx^2, delta, delta^2)  (tire inclination)
 ///   delta_i = steer_i . (1, delta, delta^2, delta^3)                          (road wheel angle)
+/// Optional aero law (parameter 'aero.c_l' present): the simulator's lift law added to the loads,
+///   D = -rho A (c_l + c_l,delta(vx)) vx^2 / 2,   x_cp = center + center_shift(theta),
+///   front axle D (L - a + x_cp) / L, rear axle D (a - x_cp) / L, half per wheel,
+///   theta = pitch . (1, ax, vx^2/1e3, ay^2/1e2, ax^2/1e2, (vx^2/1e3)^2, ax vx^2/1e3, ay^2/1e2 vx^2/1e3, ax^3/1e3,
+///                    (ay^2/1e2)^2)  (quasi-static pitch angle);
+/// the polynomial terms above are then the rest of the loads (mechanical transfer, aero corrections).
 /// Vehicle values have no defaults: NaN until loaded from a parameter file.
 inline constexpr double kUnset = std::numeric_limits<double>::quiet_NaN();
 
@@ -78,6 +84,13 @@ struct LapVehicleParams
   bool has_I_wheel_r{false};
   // machine limit: straight-line acceleration ax_machine(vx) after drag and rolling resistance
   SmoothTable1D ax_machine;
+  // optional aero law (see above): lift coefficient and area, its increment over vx, the aero centre ahead of the
+  // CoG and its shift over the quasi-static pitch angle, the pitch polynomial
+  static constexpr int kPitchTerms = 10;
+  bool aero_law{false};
+  double cl{kUnset}, aero_area{kUnset}, aero_center{kUnset};
+  SmoothTable1D cl_delta, center_shift;
+  std::array<double, kPitchTerms> pitch{};
   // stable side of the tire peaks: |slip| <= kappa_max (bounds), |slip angle| <= alpha_max (path rows);
   // wheels on the ground: Fz >= Fz_min (path rows; the tire model has no meaning at negative load)
   double kappa_max{kUnset}, alpha_max{kUnset}, Fz_min{50.0};
@@ -97,6 +110,21 @@ enum class Braking { kStaticBias, kPerWheel };
 /// kLag: drive / brake forces follow commands with lags; kRate: brake forces driven by rate-limited rates (brake
 /// pressure servo), drive force limited by a turbo boost state.
 enum class Actuation { kLag, kRate };
+
+/// Axle downforces (front, rear) of the optional aero law from vx and the body specific forces.
+template <class T>
+void aero_law_axles(const LapVehicleParams & p, const T & vx, const T & ax, const T & ay, T & front, T & rear)
+{
+  const T v2 = vx * vx / 1e3, a2 = ay * ay / 1e2;
+  const T f[LapVehicleParams::kPitchTerms] = {T(1.0), ax, v2, a2, ax * ax / 1e2, v2 * v2, ax * v2, a2 * v2,
+                                               ax * ax * ax / 1e3, a2 * a2};
+  T theta(0.0);
+  for (int k = 0; k < LapVehicleParams::kPitchTerms; ++k) theta = theta + p.pitch[k] * f[k];
+  const T D = -0.5 * p.rho * p.aero_area * (p.cl + lookup(p.cl_delta, vx)) * vx * vx;
+  const T x_cp = p.aero_center + lookup(p.center_shift, theta);
+  front = D * ((p.L - p.a + x_cp) / p.L);
+  rear = D - front;
+}
 
 /// Wheel loads, slip angles and MF6.2 forces of the quasi-static wheels and their sums at the CoG.
 template <class T>
@@ -134,6 +162,11 @@ WheelForceSums<T> wheel_forces(
     const T vx2 = square(vx);
     out.F_drag = 0.5 * p.rho * p.CDA * vx2;
     const T ax_g = ax_lt * (p.m / kGravity);
+    T aero_axle[2] = {T(0.0), T(0.0)};
+    if (p.aero_law) {
+      aero_law_axles(p, vx, ax_lt, ay_lt, aero_axle[0], aero_axle[1]);
+      out.F_L += aero_axle[0] + aero_axle[1];
+    }
     T Fz[4];
     for (int i = 0; i < 4; ++i) {
       const int ax_i = i / 2;
@@ -146,7 +179,7 @@ WheelForceSums<T> wheel_forces(
               s_i * p.m * ay_lt *
                 (p.k_lat[ax_i] + p.k_lat_v[ax_i] * vx2 / 1000.0 + p.k_lat_2[ax_i] * square(ay_lt) / 100.0) +
               d_i * (p.w1 * delta + p.w3 * delta * square(delta)) + p.q_ay2[ax_i] * square(ay_lt) -
-              s_i * p.x_axay[ax_i] * ax_g * ay_lt;
+              s_i * p.x_axay[ax_i] * ax_g * ay_lt + 0.5 * aero_axle[ax_i];
       out.load_row[i] = (Fz[i] - p.Fz_min) / 1000.0;
     }
 
@@ -482,6 +515,14 @@ inline LapVehicleParams LapVehicleParams::from_map(const std::map<std::string, d
   p.I_wheel_f = opt("I_wheel_f", 0.0), p.r_f = opt("r_f", kUnset), p.r_r = opt("r_r", kUnset);
   if (v.count("I_wheel_r.n")) p.I_wheel_r = table("I_wheel_r"), p.has_I_wheel_r = true;
   p.ax_machine = table("ax_machine");
+  if (v.count("aero.c_l")) {
+    const char * pitch_terms[LapVehicleParams::kPitchTerms] = {"1", "ax", "v2", "ay2", "ax2", "v4", "axv2", "ay2v2",
+                                                               "ax3", "ay4"};
+    p.aero_law = true;
+    p.cl = get("aero.c_l"), p.aero_area = get("aero.A"), p.aero_center = get("aero.center");
+    p.cl_delta = table("aero.cl_delta"), p.center_shift = table("aero.center_shift");
+    for (int k = 0; k < LapVehicleParams::kPitchTerms; ++k) p.pitch[k] = get(std::string("aero.pitch.") + pitch_terms[k]);
+  }
   p.kappa_max = get("kappa_max"), p.alpha_max = get("alpha_max"), p.Fz_min = opt("Fz_min", 50.0);
   p.kappa_brake = opt("kappa_brake", 0.0);
   p.w_steer_rate = opt("w_steer_rate", 0.0), p.w_command = opt("w_command", 0.0);
