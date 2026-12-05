@@ -93,6 +93,7 @@ struct Modes
   bool bounded{false};  // inputs within their ranges by bounds outside: no clamps of throttle and pressures
   std::array<int, 4> memory{-1, -1, -1, -1};    // tire load memory: 0 release, 1 build
   std::array<int, 4> recovery{-1, -1, -1, -1};  // longitudinal relaxation recovery: 0 off, 1 on
+  std::array<int, 4> damper{-1, -1, -1, -1};    // damper direction: 0 bump, 1 rebound curve
 };
 
 /// Arguments of the switches (Eval::guard): the branch a switch takes follows from their signs.
@@ -112,7 +113,8 @@ enum : int {
   mem,         // 10..13 tire load - load memory [N] (> 0: build)
   rec_kap = mem + 4,   // 14..17 relaxed longitudinal slip
   rec_star = rec_kap + 4,  // 18..21 raw - relaxed longitudinal slip
-  N = rec_star + 4
+  damper = rec_star + 4,   // 22..25 damper velocity (> 0: rebound)
+  N = damper + 4
 };
 }  // namespace gx
 
@@ -649,7 +651,13 @@ private:
       const auto & reb = i < 2 ? p_.damper_rebound_f : p_.damper_rebound_r;
       const auto & bmp = i < 2 ? p_.damper_bump_f : p_.damper_bump_r;
       const T shaft = vabs(velocity, k, 1e-3) / ratio;
-      if (k.smooth) {
+      out.guard[gx::damper + i] = value(velocity);
+      const int dm = u.modes.damper[i];
+      if (dm >= 0) {
+        // the direction given: one curve at the signed shaft speed (no blend across zero velocity)
+        const T fv = curve(dm == 1 ? reb : bmp, T((dm == 1 ? velocity : T(-velocity)) / ratio));
+        damper[i] = (dm == 1 ? fv : T(-fv)) * s.leverage[i] / ratio;
+      } else if (k.smooth) {
         const T fr = curve(reb, shaft), fb = curve(bmp, shaft);
         damper[i] = (detail::select(velocity, fr, fb, k, 1e-3)) * s.leverage[i] / ratio * sgn(velocity, k, 1e-3);
       } else {
