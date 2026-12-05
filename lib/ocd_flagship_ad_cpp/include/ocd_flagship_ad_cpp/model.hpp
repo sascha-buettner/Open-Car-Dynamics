@@ -79,6 +79,43 @@ inline std::array<std::string, sx::N> state_names()
   return n;
 }
 
+/// Branches of the model's switches decided outside the model (optimisation models: a mode schedule along the
+/// path, kept consistent with the guards by an outer loop). < 0: the model's own switch (smooth or exact), else the
+/// branch, which makes the equations smooth across the switch.
+struct Modes
+{
+  int fuel_cut{-1};   // 0 firing, 1 overrun fuel cut; with a given branch the overrun timer stands still
+  int spool{-1};      // 0 falling, 1 rising spool time constant
+  int integral{-1};   // wastegate integral: 0 integrating, 1 held at its upper bound, 2 at its lower bound
+  int wastegate{-1};  // wastegate position: 0 between its bounds, 1 at the capacity limit, 2 at zero
+  int lsd{-1};        // limited-slip locking ratio: 0 coast, 1 drive
+  int steer{-1};      // 0: steering actuator inside its rate and angle limits (the limits as bounds outside)
+  bool bounded{false};  // inputs within their ranges by bounds outside: no clamps of throttle and pressures
+  std::array<int, 4> memory{-1, -1, -1, -1};    // tire load memory: 0 release, 1 build
+  std::array<int, 4> recovery{-1, -1, -1, -1};  // longitudinal relaxation recovery: 0 off, 1 on
+};
+
+/// Arguments of the switches (Eval::guard): the branch a switch takes follows from their signs.
+namespace gx
+{
+enum : int {
+  lift,        // fuel-cut throttle threshold - throttle [%] (> 0: lifted)
+  rpm,         // engine speed - fuel-cut minimum speed [rpm]
+  timer,       // overrun timer - fuel-cut delay [s]
+  spool,       // spool target - spool state [kPa] (> 0: rising)
+  int_hi,      // wastegate integral - its upper bound [kPa]
+  int_lo,      // lower bound - wastegate integral [kPa]
+  drive,       // the integral's drive (gain x boost error)
+  wg_raw,      // wastegate position before its clamp
+  wg_limit,    // its upper bound (capacity)
+  lsd,         // transmitted torque [Nm] (> 0: drive)
+  mem,         // 10..13 tire load - load memory [N] (> 0: build)
+  rec_kap = mem + 4,   // 14..17 relaxed longitudinal slip
+  rec_star = rec_kap + 4,  // 18..21 raw - relaxed longitudinal slip
+  N = rec_star + 4
+};
+}  // namespace gx
+
 /// Inputs as the flagship harness applies them (brake pressures directly, no servo / communication delays).
 template <class T>
 struct Input
@@ -96,6 +133,7 @@ struct Input
   // shift cut), boost_cut is the turbo's shift cut depth; the cut-hold states stand still.
   double ratio_target{std::numeric_limits<double>::quiet_NaN()};
   T ratio_cut{0.0}, ecu_cut{0.0}, boost_cut{0.0};
+  Modes modes{};
 };
 
 template <class T>
@@ -107,6 +145,7 @@ struct Eval
   T ax{0.0}, ay{0.0}, omega_engine{0.0}, boost_kPa{0.0}, engine_torque{0.0};
   T slip_excess{0.0};  // optimisation tire (Params::SlipPeaks): sum of the squared raw slip excesses
   int gear{1};
+  std::array<double, gx::N> guard{};  // switch arguments (values), see gx
 };
 
 namespace detail
@@ -315,6 +354,7 @@ struct Prep
   std::array<T, 4> omega, delta, tire_gamma, q, q_vel, spring_m, spring_jac, arb_m, arb_jac, geom_ext, leverage,
     damper_steer_jac, contact_x, contact_y, jac_x, jac_y, jac_z, angjac_x, angjac_y, angjac_z, Vtx, Vty, d;
   std::array<std::array<T, 9>, 2> rho_full;
+  Modes modes;  // the input's switch branches (the contact's load memory)
 };
 #define FAD_PREP_SCALARS(X) X(steer_angle) X(steer_rate) X(steer_acc) X(steer_dpos) X(rack_rate) X(speed)
 #define FAD_PREP_ARRAYS(X)                                                                                       \
@@ -334,6 +374,7 @@ Prep<U> convert(const Prep<T> & a)
 #undef FAD_A
   for (int ax = 0; ax < 2; ++ax)
     for (int j = 0; j < 9; ++j) b.rho_full[ax][j] = U(value(a.rho_full[ax][j]));
+  b.modes = a.modes;
   return b;
 }
 #undef FAD_PREP_SCALARS
@@ -395,8 +436,15 @@ private:
     using std::cos;
     using std::sin;
     const Kinks & k = k_;
+    s.modes = u.modes;
     // PT1SteeringActuatorModel, damped PT2 branch
-    {
+    if (u.modes.steer == 0) {
+      // inside the rate and angle limits (kept by bounds outside): the PT2 itself
+      const T pos = x[sx::steer_pos], vel = x[sx::steer_vel];
+      s.steer_acc = p_.steer_omega * p_.steer_omega * (u.steer - pos) - 2.0 * p_.steer_damping * p_.steer_omega * vel;
+      s.steer_dpos = vel;
+      s.steer_angle = pos + p_.steer_offset, s.steer_rate = vel;
+    } else {
       const double rise = p_.steer_rate_rise, fall = p_.steer_rate_fall, amax = p_.steer_angle_max, w = p_.steer_omega;
       const T pos = x[sx::steer_pos];
       const T vel = vclamp(x[sx::steer_vel], -fall, rise, k, 1e-2);
@@ -535,8 +583,10 @@ private:
       }
       const TireOut<T> o = mf62(p_.tire[i], load, a_arg, k_arg, s.tire_gamma[i], gauge, k);
       const T low = F / load;
-      const T mem = 1. - p_.load_memory_fraction +
-                    p_.load_memory_fraction * vclamp(T(x[sx::cap + i] / F), 0., 1., k, 1e-3);
+      // the memory's share: capacity / load, clamped to [0, 1] (build: load above the capacity, release: below)
+      const int mm = s.modes.memory[i];
+      const T share = mm == 0 ? T(1.0) : (mm == 1 ? T(x[sx::cap + i] / F) : vclamp(T(x[sx::cap + i] / F), 0., 1., k, 1e-3));
+      const T mem = 1. - p_.load_memory_fraction + p_.load_memory_fraction * share;
       c.Fx = o.Fx * low * mem, c.Fy = mirror * o.Fy * low * mem;
       c.Mx = mirror * o.Mx * low, c.Mz = mirror * o.Mz * low * mem;
     }
@@ -713,11 +763,14 @@ private:
       if (rec > 0.) {
         T gate = vclamp(T(-kap / p_.relax_long_gate_width), 0., 1., k, 1e-3);
         gate = gate * gate * (3. - 2. * gate);
-        const T on = k.smooth ? T(detail::select(T(-kap), T(1.0), T(0.0), k, 1e-4) *
+        const int rm = u.modes.recovery[i];
+        const T on = rm >= 0 ? T(static_cast<double>(rm))
+                   : k.smooth ? T(detail::select(T(-kap), T(1.0), T(0.0), k, 1e-4) *
                                   detail::select(T(out.kappa_star[i] - kap), T(1.0), T(0.0), k, 1e-4))
                               : T((value(kap) < 0. && value(out.kappa_star[i]) > value(kap)) ? 1.0 : 0.0);
         length = length + on * gate * (rec - p_.relax_long_length);
       }
+      out.guard[gx::rec_kap + i] = value(kap), out.guard[gx::rec_star + i] = value(out.kappa_star[i]) - value(kap);
       const T avx = vabs(s.Vtx[i], k, 1e-2);
       const T tl = length / vclamp(avx, p_.relax_long_vmin, p_.relax_long_vmax, k, 1e-2);
       const T ta = p_.relax_lat_length / vclamp(avx, p_.relax_lat_vmin, p_.relax_lat_vmax, k, 1e-2);
@@ -739,7 +792,10 @@ private:
       dx[sx::alp + i] = (a_in - x[sx::alp + i]) / ta;
       // load memory
       const T diff = out.Fz[i] - x[sx::cap + i];
-      dx[sx::cap + i] = diff * detail::select(diff, T(1.0 / p_.load_memory_build_tau), T(1.0 / p_.load_memory_release_tau), k, 100.0);
+      const int mm = u.modes.memory[i];
+      dx[sx::cap + i] = diff * (mm < 0 ? detail::select(diff, T(1.0 / p_.load_memory_build_tau), T(1.0 / p_.load_memory_release_tau), k, 100.0)
+                                       : T(mm == 1 ? 1.0 / p_.load_memory_build_tau : 1.0 / p_.load_memory_release_tau));
+      out.guard[gx::mem + i] = value(diff);
     }
     // steering
     dx[sx::steer_pos] = s.steer_dpos, dx[sx::steer_vel] = s.steer_acc;
@@ -796,16 +852,32 @@ private:
       const T limit = vmax(capacity, T(0.0), k, 1e-1);
       const T feedforward = e.wastegate_feedforward * vmax(T(capacity - aim), T(0.0), k, 1e-1);
       const T ilo = -vmin(feedforward, T(e.integral_min), k, 1e-1), ihi = limit - feedforward;
-      const T integ_c = vmin(vmax(b[2], ilo, k, 1e-1), ihi, k, 1e-1);
-      const T wastegate = vmin(vmax(T(feedforward + e.k_proportional * error + integ_c), T(0.0), k, 1e-1), limit, k, 1e-1);
+      const Modes & md = u.modes;
+      // the integral as the wastegate sees it: clamped to [ilo, ihi] (a given branch: the bound itself or inside)
+      const T integ_c = md.integral == 1 ? ihi : md.integral == 2 ? ilo : md.integral == 0 ? b[2]
+                                               : T(vmin(vmax(b[2], ilo, k, 1e-1), ihi, k, 1e-1));
+      const T wg_raw = feedforward + e.k_proportional * error + integ_c;
+      const T wastegate = md.wastegate == 0 ? wg_raw : md.wastegate == 1 ? limit : md.wastegate == 2 ? T(0.0)
+                                               : T(vmin(vmax(wg_raw, T(0.0), k, 1e-1), limit, k, 1e-1));
+      out.guard[gx::int_hi] = value(b[2]) - value(ihi), out.guard[gx::int_lo] = value(ilo) - value(b[2]);
+      out.guard[gx::wg_raw] = value(wg_raw), out.guard[gx::wg_limit] = value(limit);
       const T n = (rpm - e.rpm_reference) / 1000.0;
       const T tau_rise = e.tau_spool_rise * exp(e.spool_rpm_slope * n) / (1.0 + e.spool_feedback * vmax(b[0], T(0.0), k, 1e-1) / 100.0);
       const T c = (capacity - wastegate) * (1.0 - shift_cut);
-      dx[sx::boost + 0] = (c - b[0]) * detail::select(T(c - b[0]), T(1.0 / tau_rise), T(1.0 / e.tau_spool_fall), k, 1e-1);
-      if (!k.smooth && value(c) == value(b[0])) dx[sx::boost + 0] = (c - b[0]) / tau_rise;
+      if (md.spool >= 0) {
+        dx[sx::boost + 0] = (c - b[0]) * (md.spool == 1 ? T(1.0 / tau_rise) : T(1.0 / e.tau_spool_fall));
+      } else {
+        dx[sx::boost + 0] = (c - b[0]) * detail::select(T(c - b[0]), T(1.0 / tau_rise), T(1.0 / e.tau_spool_fall), k, 1e-1);
+        if (!k.smooth && value(c) == value(b[0])) dx[sx::boost + 0] = (c - b[0]) / tau_rise;
+      }
+      out.guard[gx::spool] = value(c) - value(b[0]);
       dx[sx::boost + 1] = (b[0] - b[1]) / e.tau_spool_second;
       const T drive = e.k_integral * error;
-      if (k.smooth) {
+      out.guard[gx::drive] = value(drive);
+      if (md.integral >= 0) {
+        // integrating inside, else pulled to the bound it is held at (the simulator's clamp relaxation)
+        dx[sx::boost + 2] = md.integral == 0 ? drive : T(((md.integral == 1 ? ihi : ilo) - b[2]) / e.integral_clamp_time_s);
+      } else if (k.smooth) {
         // pulled back into [ilo, ihi] outside, integrating inside
         const T above = detail::select(T(b[2] - ihi), T(1.0), T(0.0), k, 1e-1),
                 below = detail::select(T(ilo - b[2]), T(1.0), T(0.0), k, 1e-1);
@@ -822,7 +894,7 @@ private:
         dx[sx::boost + 2] = drive;
       }
       dx[sx::boost + 3] = (b[1] - b[3]) / e.tau_pressure;
-      const T area = 1.0 - exp(-vmax(thr_pct, T(0.0), k, 1e-2) / e.plenum_throttle_scale);
+      const T area = 1.0 - exp(-(md.bounded ? thr_pct : T(vmax(thr_pct, T(0.0), k, 1e-2))) / e.plenum_throttle_scale);
       const T demand = area * vmax(rpm, T(0.0), k, 1.0) / e.rpm_reference;
       dx[sx::boost + 5] = (demand - b[5]) / e.demand_filter_time_s;
       const T absolute = (vmax(boost_kPa, T(e.pressure_min), k, 1e-1) + 100.0) / 100.0;
@@ -846,7 +918,9 @@ private:
     const bool shift_cut_active = (u.t_up >= e.shift_cut_up_start && u.t_up < e.shift_cut_up_end) ||
                                   (u.t_down >= e.shift_cut_down_start && u.t_down < e.shift_cut_down_end);
     T m_input = crank(rpm, thr_pct, boost_kPa, fuel_cut);
-    if (k.smooth) {
+    if (u.modes.fuel_cut >= 0) {
+      m_input = crank(rpm, thr_pct, boost_kPa, u.modes.fuel_cut == 1);
+    } else if (k.smooth) {
       // the overrun fuel cut blended in over the timer (width 10 ms around the delay)
       const T on = detail::select(T(x[sx::overrun] - e.fuel_cut_delay_s), T(1.0), T(0.0), k.event(), 10.0);
       m_input = crank(rpm, thr_pct, boost_kPa, false) * (1.0 - on) + crank(rpm, thr_pct, boost_kPa, true) * on;
@@ -859,7 +933,12 @@ private:
     dx[sx::i_cur] = x[sx::i_rate];
     dx[sx::i_rate] = w2 * w2 * (i_target - x[sx::i_cur]) - 2.0 * p_.gear_pt2_damping * w2 * x[sx::i_rate];
     dx[sx::m_eng] = (m_input - x[sx::m_eng]) / p_.T_engine_torque;
-    if (k.smooth) {
+    out.guard[gx::lift] = e.fuel_cut_throttle_max - value(thr_pct), out.guard[gx::rpm] = value(rpm) - e.fuel_cut_rpm_min;
+    out.guard[gx::timer] = value(x[sx::overrun]) - e.fuel_cut_delay_s;
+    if (u.modes.fuel_cut >= 0) {
+      // the fuel cut given: the timer that decides it is integrated outside (it stands still here)
+      dx[sx::overrun] = T(0.0);
+    } else if (k.smooth) {
       // overrun timer: counting while lifted (fuel_cut_throttle_max, fuel_cut_rpm_min), else reset (smooth switch)
       const T lifted = detail::select(T(e.fuel_cut_throttle_max - thr_pct), T(1.0), T(0.0), k.event(), 100.0) *
                        detail::select(T(rpm - e.fuel_cut_rpm_min), T(1.0), T(0.0), k.event(), 1e4);
@@ -873,7 +952,8 @@ private:
     T I_rear = T(2.0 * p_.I_wheel_rear);
     if (!slipping) I_rear = I_rear + (x[sx::i_cur] * p_.transmission_ratio) * (x[sx::i_cur] * p_.transmission_ratio) * p_.I_engine;
     std::array<T, 4> brake;
-    for (int i = 0; i < 4; ++i) brake[i] = vmax(u.p[i], T(0.0), k, 1e4) * p_.brake_moment_per_Pa;
+    for (int i = 0; i < 4; ++i)
+      brake[i] = (u.modes.bounded ? u.p[i] : T(vmax(u.p[i], T(0.0), k, 1e4))) * p_.brake_moment_per_Pa;
     const bool in_shifting = std::abs((i_target - value(x[sx::i_cur])) / i_target) > 0.1;
     T engine_torque = x[sx::m_eng];
     if (prescribed) {
@@ -898,8 +978,12 @@ private:
     const T trans = clutch * x[sx::i_cur] * p_.transmission_ratio * p_.drivetrain_efficiency;
     const T w_mean = (x[sx::w_fl] + x[sx::w_fr] + 2.0 * x[sx::w_ax]) / 4.0;
     const T I_low = vmax(T(0.0), T(p_.low_speed_inertia_scale * p_.I_wheel_rear * (1.0 - w_mean / p_.low_speed_inertia_omega)), k, 1e-3);
-    const T lsd_ratio = detail::select(trans, T(p_.LSD_lock_drive), T(p_.LSD_lock_coast), k, 100.0);
-    const T capacity = lsd_ratio * (p_.LSD_coast_magnitude ? vabs(trans, k, 100.0) : trans);
+    out.guard[gx::lsd] = value(trans);
+    const int lm = u.modes.lsd;
+    const T lsd_ratio = lm < 0 ? detail::select(trans, T(p_.LSD_lock_drive), T(p_.LSD_lock_coast), k, 100.0)
+                               : T(lm == 1 ? p_.LSD_lock_drive : p_.LSD_lock_coast);
+    const T mag = lm < 0 ? T(vabs(trans, k, 100.0)) : T(lm == 1 ? trans : T(-trans));
+    const T capacity = lsd_ratio * (p_.LSD_coast_magnitude ? mag : trans);
     const T lsd = tanh(x[sx::w_df]) * vmax(T(p_.LSD_preload), capacity, k, 10.0);
     std::array<T, 4> load;
     for (int i = 0; i < 4; ++i) load[i] = (out.Fx[i] + out.Fz[i] * p_.c_rr) * out.R_eff[i];
