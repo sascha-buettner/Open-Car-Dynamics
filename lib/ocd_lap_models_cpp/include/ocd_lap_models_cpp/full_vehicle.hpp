@@ -227,6 +227,8 @@ struct FullVehicleParams
   // slip penalty: (|kappa| - slip_frac kappa_peak)_+^2 and the same for alpha, weight w_slip (time integral)
   double w_slip{0.0}, slip_frac{0.95};
   double w_p_rate{1e-4}, w_throttle_rate{1e-4};  // (100 bar/s)^2, (1/s)^2
+  // pressure rate bounds [bar/s] (a brake actuator's rise and fall rates; the structural default leaves them free)
+  double p_rate_rise_bar_s{1e4}, p_rate_fall_bar_s{1e4};
   double shift_width_m{1.5};  // gear ratio blends over this distance at a shift
   double cut_drag_scale{1.0};  // shift cuts (set_cuts): the ECU cut's drag torque = scale x the fuel-cut torque
   bool rpm_row{false};         // engine-speed row (rev limit - rpm_margin - rpm >= 0); off: the row is constant
@@ -347,7 +349,7 @@ public:
     set(kThr, p_.throttle_min, p_.throttle_max);
     for (int i = 0; i < nb; ++i) set(kP + i, 0.0, p_.p_max_bar / 100.0);
     set(nx + kSteerRate, -q.delta_rate_max, q.delta_rate_max), set(nx + kThrRate, -50.0, 50.0);
-    for (int i = 0; i < nb; ++i) set(nx + kPRate + i, -100.0, 100.0);
+    for (int i = 0; i < nb; ++i) set(nx + kPRate + i, -p_.p_rate_fall_bar_s / 100.0, p_.p_rate_rise_bar_s / 100.0);
     set(nx + kAxLt, -60.0, 60.0), set(nx + kAyLt, -70.0, 70.0);
   }
 
@@ -401,7 +403,10 @@ public:
     const double sm = std::sin(t.mu), cm = std::cos(t.mu), sp = std::sin(t.phi);
     const T gx = kGravity * (sm * cos_xi - cm * sp * sin_xi);
     const T gy = -kGravity * (sm * sin_xi + cm * sp * cos_xi);
-    const double g_n = kGravity * cm * std::cos(t.phi);
+    // normal acceleration: gravity's normal part minus the centripetal acceleration over the ribbon's vertical
+    // curvature (as in lap_vehicle.hpp)
+    const T V_omega = (t.Omega_y * (vx * cos_xi - vy * sin_xi) - t.Omega_x * (vx * sin_xi + vy * cos_xi)) * s_dot;
+    const T g_n = kGravity * cm * std::cos(t.phi) - V_omega;
 
     // --- quasi-static loads, camber, road-wheel angles (the lap-time vehicle's fits)
     const T vx2 = vx * vx;
@@ -679,6 +684,8 @@ inline FullVehicleParams FullVehicleParams::from_map(const std::map<std::string,
   p.w_slip = opt("w_slip", p.w_slip), p.slip_frac = opt("slip_frac", p.slip_frac);
   p.cut_drag_scale = opt("eng.shift_cut_drag_scale", p.cut_drag_scale);
   p.w_p_rate = opt("w_p_rate", p.w_p_rate), p.w_throttle_rate = opt("w_throttle_rate", p.w_throttle_rate);
+  p.p_rate_rise_bar_s = opt("p_rate_rise_bar_s", p.p_rate_rise_bar_s);
+  p.p_rate_fall_bar_s = opt("p_rate_fall_bar_s", p.p_rate_fall_bar_s);
   p.shift_width_m = opt("shift_width_m", p.shift_width_m);
   return p;
 }

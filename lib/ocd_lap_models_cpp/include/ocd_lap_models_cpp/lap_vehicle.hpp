@@ -146,12 +146,12 @@ struct Wheels
 /// The forces of the four quasi-static wheels at body velocities (vx, vy) of the CoG, yaw rate r,
 /// steering angle delta, slips kap (per axle: single track, per wheel: double track) and the
 /// specific forces (ax_lt, ay_lt) of the quasi-static loads, camber and steering kinematics, with
-/// the normal gravity g_n. Single track: both wheels of an axle at the axle's mean angle, no track
-/// width (no yaw moment from the left / right difference).
-template <bool kDouble, class T>
+/// the normal acceleration g_n (gravity and the ribbon's vertical curvature). Single track: both wheels of an
+/// axle at the axle's mean angle, no track width (no yaw moment from the left / right difference).
+template <bool kDouble, class T, class G>
 WheelForceSums<T> wheel_forces(
   const LapVehicleParams & p, const T & vx, const T & vy, const T & r, const T & delta, const T * kap,
-  const T & ax_lt, const T & ay_lt, double g_n, Wheels * wheels = nullptr)
+  const T & ax_lt, const T & ay_lt, const G & g_n, Wheels * wheels = nullptr)
 {
   using std::atan;
   using std::cos;
@@ -373,11 +373,14 @@ public:
     const T s_dot = (vx * cos_xi - vy * sin_xi) / (1.0 - n * t.Omega_z);
     const T inv_s_dot = 1.0 / s_dot;
 
-    // gravity on the slope (mu) and banking (phi) in the body frame, its normal part
+    // gravity on the slope (mu) and banking (phi) in the body frame; the normal acceleration: gravity's normal part
+    // minus the centripetal acceleration over the ribbon's vertical curvature (the point mass's V_omega,
+    // (-Omega_x sin chi + Omega_y cos chi) s_dot V, with V cos chi = vx cos xi - vy sin xi)
     const double sm = std::sin(t.mu), cm = std::cos(t.mu), sp = std::sin(t.phi);
     const T gx = kGravity * (sm * cos_xi - cm * sp * sin_xi);
     const T gy = -kGravity * (sm * sin_xi + cm * sp * cos_xi);
-    const double g_n = kGravity * cm * std::cos(t.phi);
+    const T V_omega = (t.Omega_y * (vx * cos_xi - vy * sin_xi) - t.Omega_x * (vx * sin_xi + vy * cos_xi)) * s_dot;
+    const T g_n = kGravity * cm * std::cos(t.phi) - V_omega;
 
     T kap[4];
     for (int i = 0; i < nk; ++i) kap[i] = u[kKappa + i];
