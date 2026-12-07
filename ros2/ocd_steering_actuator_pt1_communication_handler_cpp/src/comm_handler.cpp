@@ -6,18 +6,20 @@ using std::placeholders::_1;
 namespace tam::ocd::communication_handlers
 {
 SteeringActuatorPT1CommunicationHandler::SteeringActuatorPT1CommunicationHandler(
-  rclcpp::Node * node)
+  rclcpp::Node * node, bool use_wheel_messages)
 : node_(node)
 {
   declare_delay_parameters();
-  // define subscribers
-  sub_driver_input_ =
-    node_->create_subscription<autoware_auto_control_msgs::msg::AckermannLateralCommand>(
-      std::string(topic_driver_input_), tam::ros::get_qos(),
-      std::bind(&SteeringActuatorPT1CommunicationHandler::driver_input_callback, this, _1));
-  // define feedback publishers
-  pub_fb_steering_angle_ = node_->create_publisher<autoware_auto_vehicle_msgs::msg::SteeringReport>(
-    std::string(topic_fb_steering_angle_), tam::ros::get_qos());
+  if (use_wheel_messages) {
+    // define subscribers
+    sub_driver_input_ =
+      node_->create_subscription<autoware_auto_control_msgs::msg::AckermannLateralCommand>(
+        std::string(topic_driver_input_), tam::ros::get_qos(),
+        std::bind(&SteeringActuatorPT1CommunicationHandler::driver_input_callback, this, _1));
+    // define feedback publishers
+    pub_fb_steering_angle_ = node_->create_publisher<autoware_auto_vehicle_msgs::msg::SteeringReport>(
+      std::string(topic_fb_steering_angle_), tam::ros::get_qos());
+  }
   // set initial input
   sa_input_.steering_angle_rad = 0.0;
   sa_delayed_input_.steering_angle_rad = 0.0;
@@ -27,7 +29,11 @@ SteeringActuatorPT1CommunicationHandler::SteeringActuatorPT1CommunicationHandler
 void SteeringActuatorPT1CommunicationHandler::driver_input_callback(
   const autoware_auto_control_msgs::msg::AckermannLateralCommand::SharedPtr msg)
 {
-  sa_input_.steering_angle_rad = msg->steering_tire_angle;
+  set_steering_input(msg->steering_tire_angle);
+}
+void SteeringActuatorPT1CommunicationHandler::set_steering_input(double angle_rad)
+{
+  sa_input_.steering_angle_rad = angle_rad;
   steering_angle_delay_.set(internal_time_us_, sa_input_.steering_angle_rad);
 }
 void SteeringActuatorPT1CommunicationHandler::publish_feedback(

@@ -690,6 +690,9 @@ void VehicleDynamicsDoubleTrackModel<TireModelT, AeroModelT>::declare_parameters
     "vehicle_dynamics_double_track.suspension.kinematics.travel_m", &eqns_.p_.kinematic_travel,
     eqns_.p_.kinematic_travel, tam::pmg::ParameterType::DOUBLE_ARRAY,
     "Coupled rigid-link geometry knots");
+  p_def_d(
+    "suspension.kinematics.rack_travel_per_steering_angle_m_per_rad", 0.0,
+    &eqns_.p_.rack_travel_per_steering_angle_m_per_rad);
   param_manager_->declare_parameter(
     "vehicle_dynamics_double_track.suspension.kinematics.steering_mean_angle_rad",
     &eqns_.p_.kinematic_mean_angle, eqns_.p_.kinematic_mean_angle,

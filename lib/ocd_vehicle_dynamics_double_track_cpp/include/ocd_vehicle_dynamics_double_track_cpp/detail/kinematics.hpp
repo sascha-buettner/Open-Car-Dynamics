@@ -55,9 +55,24 @@ void VehicleDynamicsDoubleTrackEqns<TireModelT, AeroModelT>::calculate_effective
   if (p_.kinematics_enabled > .5) {
     const double mean =
       .5 * (steering_angle_per_wheel_rad_.front_left + steering_angle_per_wheel_rad_.front_right);
-    const auto rack = suspension_lookup(mean, p_.kinematic_mean_angle, p_.kinematic_rack);
-    kinematic_rack_m_ = rack.first;
-    kinematic_rack_rate_mps_ = rack.second * steering_mean_rate_radps_;
+    const double rack_gain = p_.rack_travel_per_steering_angle_m_per_rad;
+    if (rack_gain > 0.0) {
+      const auto & rack_grid = p_.kinematic_front.control;
+      if (rack_grid.size() < 2 || !(rack_grid.front() < rack_grid.back()))
+        throw std::invalid_argument("Invalid front suspension rack range");
+      const double rack_m = mean * rack_gain;
+      const double rack_rate_mps = steering_mean_rate_radps_ * rack_gain;
+      kinematic_rack_m_ = std::clamp(rack_m, rack_grid.front(), rack_grid.back());
+      const bool moving_off_stop =
+        (rack_m == rack_grid.front() && rack_rate_mps > 0.0) ||
+        (rack_m == rack_grid.back() && rack_rate_mps < 0.0);
+      const bool inside_stops = rack_m > rack_grid.front() && rack_m < rack_grid.back();
+      kinematic_rack_rate_mps_ = inside_stops || moving_off_stop ? rack_rate_mps : 0.0;
+    } else {
+      const auto rack = suspension_lookup(mean, p_.kinematic_mean_angle, p_.kinematic_rack);
+      kinematic_rack_m_ = rack.first;
+      kinematic_rack_rate_mps_ = rack.second * steering_mean_rate_radps_;
+    }
     const int zz[4] = {x::z_w_FL_m, x::z_w_FR_m, x::z_w_RL_m, x::z_w_RR_m};
     const int vv[4] = {x::v_z_w_FL_mps, x::v_z_w_FR_mps, x::v_z_w_RL_mps, x::v_z_w_RR_mps};
     const Eigen::Matrix3d body =

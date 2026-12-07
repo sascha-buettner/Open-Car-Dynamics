@@ -23,7 +23,11 @@ class SteeringActuatorPT1CommunicationHandler
     tam::ocd::steering_actuator::PT1SteeringActuatorModel::FeedbackType>
 {
 public:
-  explicit SteeringActuatorPT1CommunicationHandler(rclcpp::Node * node);
+  explicit SteeringActuatorPT1CommunicationHandler(
+    rclcpp::Node * node, bool use_wheel_messages = true);
+
+protected:
+  void set_steering_input(double angle_rad);
 
 private:
   // Node

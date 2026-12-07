@@ -58,6 +58,7 @@ protected:
   // Model-specific initialization is performed before the executor starts its
   // periodic callbacks (for example loading immutable road collision data).
   VEHICLE_T & physical_model() { return *veh_model_; }
+  const SA_COMM_HANDLER_T & steering_transport() const { return *sa_comm_handler_; }
   // Called before publishing the matching planar sample. Derived nodes can expose
   // model-specific readouts without accessing the logger or retaining model ownership.
   virtual void publish_additional_outputs(const types::VehicleModelOutput &, const rclcpp::Time &)

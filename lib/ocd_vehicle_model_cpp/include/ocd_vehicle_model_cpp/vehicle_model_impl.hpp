@@ -229,7 +229,7 @@ VEHICLE_T::state_vector_t VEHICLE_T::ode(double t, state_vector_t x_)
   wheel_speeds_radps_ = drivetrain_model_.get_wheel_speeds();
   // region eval the vd model
   vehicle_dynamics_model_.set_wheel_speeds(wheel_speeds_radps_);
-  vehicle_dynamics_model_.set_steering_angles(steering_angle_per_wheel_rad_);
+  vehicle_dynamics_model_.set_steering_angles(chassis_steering_angles(steering_angle_per_wheel_rad_));
   if constexpr (requires {
                   steering_actuator_model_.get_mean_steering_rate();
                   vehicle_dynamics_model_.set_steering_rate(0.);
