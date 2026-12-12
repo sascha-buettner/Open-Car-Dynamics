@@ -148,22 +148,21 @@ void VehicleDynamicsDoubleTrackEqns<TireModelT, AeroModelT>::calculate_tire_forc
 {
   tire_mx_Nm_ = {0., 0., 0., 0.};
   tire_mz_Nm_ = {0., 0., 0., 0.};
-  // The ring may still have contact motion while the hub is stationary.
-  // Only the legacy rigid-wheel branch uses this body/wheel rest shortcut.
-  if (
-    p_.ring_enabled < .5 && p_.force_conditioning_enabled < .5 &&
-    std::pow(x_vec_[x::v_x_mps], 2) < 0.001 &&
-    std::pow(x_vec_[x::v_y_mps], 2) < 0.001 &&
-    std::pow(wheel_speeds_radps_.front_left, 2) < 0.001 &&
-    std::pow(wheel_speeds_radps_.front_right, 2) < 0.001 &&
-    std::pow(wheel_speeds_radps_.rear_left, 2) < 0.001 &&
-    std::pow(wheel_speeds_radps_.rear_right, 2) < 0.001) {
-    imr_.tire_forces_tire_frame_N.front_right = {0, 0};
-    imr_.tire_forces_tire_frame_N.front_left = {0, 0};
-    imr_.tire_forces_tire_frame_N.rear_left = {0, 0};
-    imr_.tire_forces_tire_frame_N.rear_right = {0, 0};
-    return;
-  }
+  // TODO: Check and remove this standstill shortcut. It causes a near-switch state discontinuity.
+  // if (
+  //   p_.ring_enabled < .5 && p_.force_conditioning_enabled < .5 &&
+  //   std::pow(x_vec_[x::v_x_mps], 2) < 0.001 &&
+  //   std::pow(x_vec_[x::v_y_mps], 2) < 0.001 &&
+  //   std::pow(wheel_speeds_radps_.front_left, 2) < 0.001 &&
+  //   std::pow(wheel_speeds_radps_.front_right, 2) < 0.001 &&
+  //   std::pow(wheel_speeds_radps_.rear_left, 2) < 0.001 &&
+  //   std::pow(wheel_speeds_radps_.rear_right, 2) < 0.001) {
+  //   imr_.tire_forces_tire_frame_N.front_right = {0, 0};
+  //   imr_.tire_forces_tire_frame_N.front_left = {0, 0};
+  //   imr_.tire_forces_tire_frame_N.rear_left = {0, 0};
+  //   imr_.tire_forces_tire_frame_N.rear_right = {0, 0};
+  //   return;
+  // }
 
   auto tire_model_eval = [this](
                            double F_z_N, double long_slip, double slip_angle_rad,
