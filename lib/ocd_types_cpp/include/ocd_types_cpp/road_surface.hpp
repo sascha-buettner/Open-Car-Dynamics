@@ -6,6 +6,12 @@
 #include <memory>
 namespace tam::ocd::types
 {
+struct RoadSurfacePose
+{
+  double x_m, y_m, z_m;
+  double roll_rad, pitch_rad, yaw_rad;
+};
+
 struct RoadSurfaceSample
 {
   double height_m{0.0};
@@ -22,6 +28,10 @@ class RoadSurface
 public:
   virtual ~RoadSurface() = default;
   virtual void prepare(double, double, double) const {}
+  virtual void prepare(const RoadSurfacePose &pose) const
+  {
+    prepare(pose.x_m, pose.y_m, pose.yaw_rad);
+  }
   virtual RoadSurfaceSample sample(double x_m, double y_m) const = 0;
   virtual RoadSurfaceSample tire_contact(
     double x, double y, double heading, double radius, double micro_radius) const

@@ -91,7 +91,9 @@ void VehicleDynamicsDoubleTrackEqns<TireModelT, AeroModelT>::calculate_tire_spri
 #ifdef OCD_STEP_TIMING
     const auto surface_start = step_timing_enabled_ ? TimingClock::now() : TimingClock::time_point{};
 #endif
-    road_surface_->prepare(x_vec_[x::x_m], x_vec_[x::y_m], x_vec_[x::psi_rad]);
+    road_surface_->prepare(types::RoadSurfacePose{
+      x_vec_[x::x_m], x_vec_[x::y_m], x_vec_[x::z_m],
+      x_vec_[x::phi_rad], x_vec_[x::theta_rad], x_vec_[x::psi_rad]});
     const double c = std::cos(x_vec_[x::psi_rad]), ss = std::sin(x_vec_[x::psi_rad]);
     for (int i = 0; i < 4; ++i) {
       const double wx = i < 2 ? p_.l_f : -p_dep_.l_r,
@@ -348,14 +350,18 @@ void VehicleDynamicsDoubleTrackEqns<TireModelT, AeroModelT>::calculate_local_roa
 #ifdef OCD_STEP_TIMING
   if (road_surface_) {
     const auto surface_start = step_timing_enabled_ ? TimingClock::now() : TimingClock::time_point{};
-    road_surface_->prepare(x_vec_[x::x_m], x_vec_[x::y_m], x_vec_[x::psi_rad]);
+    road_surface_->prepare(types::RoadSurfacePose{
+      x_vec_[x::x_m], x_vec_[x::y_m], x_vec_[x::z_m],
+      x_vec_[x::phi_rad], x_vec_[x::theta_rad], x_vec_[x::psi_rad]});
     if (step_timing_enabled_) {
       step_timing_.surface_us += elapsed_us(surface_start);
       ++step_timing_.surface_calls;
     }
   }
 #else
-  if (road_surface_) road_surface_->prepare(x_vec_[x::x_m], x_vec_[x::y_m], x_vec_[x::psi_rad]);
+  if (road_surface_) road_surface_->prepare(types::RoadSurfacePose{
+      x_vec_[x::x_m], x_vec_[x::y_m], x_vec_[x::z_m],
+      x_vec_[x::phi_rad], x_vec_[x::theta_rad], x_vec_[x::psi_rad]});
 #endif
   const int latidx[4] = {
     x::lateral_deflection_tire_FL_m, x::lateral_deflection_tire_FR_m,
