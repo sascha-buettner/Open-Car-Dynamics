@@ -3,7 +3,7 @@
 // The flagship vehicle (the simulator's vehicle without its communication handler) as one differentiable ODE:
 // a separate, templated re-implementation of the simulator's equations for the configuration the flagship runs
 // (see params.hpp), evaluated in any scalar type (double, Dual1<N>, Dual2<N>). The simulator's states that this
-// configuration integrates (51 of 128: chassis 32, drivetrain 17, steering 2) form the state vector.
+// configuration integrates (chassis 32, drivetrain 17, steering 2, then the LSD capacity lag) form the state vector.
 //
 // The tire loads are the only implicit quantity: the simulator iterates the radial contact law
 //   rho(Fz; v, p) = soften(Fx(Fz)) * fy_factor(Fy(Fz), rho, Fz) * (rho0 - z_w)
@@ -51,6 +51,7 @@ enum : int {
   overrun = boost + 8,  // 48 overrun (fuel cut) timer
   steer_pos,         // 49
   steer_vel,         // 50
+  lsd_cap,           // 51 LSD ramp torque that sets the capacity (stick_slip with a capacity lag; else unused)
   N
 };
 }  // namespace sx
@@ -76,6 +77,7 @@ inline std::array<std::string, sx::N> state_names()
                           "shift_cut_hold_down", "overrun_timer_s"};
   for (int i = 0; i < 17; ++i) n[sx::w_fl + i] = d + dts[i];
   n[sx::steer_pos] = s + "position_rad", n[sx::steer_vel] = s + "velocity_radps";
+  n[sx::lsd_cap] = d + "LSD_capacity_input_torque_Nm";
   return n;
 }
 
@@ -88,7 +90,7 @@ struct Modes
   int spool{-1};      // 0 falling, 1 rising spool time constant
   int integral{-1};   // wastegate integral: 0 integrating, 1 held at its upper bound, 2 at its lower bound
   int wastegate{-1};  // wastegate position: 0 between its bounds, 1 at the capacity limit, 2 at zero
-  int lsd{-1};        // limited-slip locking ratio: 0 coast, 1 drive
+  int lsd{-1};        // limited-slip locking ratio: 0 coast, 1 drive (stick_slip: of the capacity input torque)
   int steer{-1};      // 0: steering actuator inside its rate and angle limits (the limits as bounds outside)
   bool bounded{false};  // inputs within their ranges by bounds outside: no clamps of throttle and pressures
   std::array<int, 4> memory{-1, -1, -1, -1};    // tire load memory: 0 release, 1 build
@@ -109,7 +111,7 @@ enum : int {
   drive,       // the integral's drive (gain x boost error)
   wg_raw,      // wastegate position before its clamp
   wg_limit,    // its upper bound (capacity)
-  lsd,         // transmitted torque [Nm] (> 0: drive)
+  lsd,         // transmitted torque [Nm] (> 0: drive); stick_slip: the torque that sets the capacity
   mem,         // 10..13 tire load - load memory [N] (> 0: build)
   rec_kap = mem + 4,   // 14..17 relaxed longitudinal slip
   rec_star = rec_kap + 4,  // 18..21 raw - relaxed longitudinal slip
@@ -145,6 +147,7 @@ struct Eval
   std::array<T, 4> Fz{}, Fx{}, Fy{}, Mx{}, Mz{}, kappa_star{}, alpha_star{}, R_eff{}, res{};
   std::array<T, 4> delta{}, gamma{};  // effective steer angle and tire camber per wheel
   T ax{0.0}, ay{0.0}, omega_engine{0.0}, boost_kPa{0.0}, engine_torque{0.0};
+  T lsd_torque{0.0}, lsd_limit{0.0}, lsd_input{0.0};  // LSD torque per wheel (opposes w_df), its limit, ramp input
   T slip_excess{0.0};  // optimisation tire (Params::SlipPeaks): sum of the squared raw slip excesses
   int gear{1};
   std::array<double, gx::N> guard{};  // switch arguments (values), see gx
@@ -986,18 +989,54 @@ private:
     const T trans = clutch * x[sx::i_cur] * p_.transmission_ratio * p_.drivetrain_efficiency;
     const T w_mean = (x[sx::w_fl] + x[sx::w_fr] + 2.0 * x[sx::w_ax]) / 4.0;
     const T I_low = vmax(T(0.0), T(p_.low_speed_inertia_scale * p_.I_wheel_rear * (1.0 - w_mean / p_.low_speed_inertia_omega)), k, 1e-3);
-    out.guard[gx::lsd] = value(trans);
-    const int lm = u.modes.lsd;
-    const T lsd_ratio = lm < 0 ? detail::select(trans, T(p_.LSD_lock_drive), T(p_.LSD_lock_coast), k, 100.0)
-                               : T(lm == 1 ? p_.LSD_lock_drive : p_.LSD_lock_coast);
-    const T mag = lm < 0 ? T(vabs(trans, k, 100.0)) : T(lm == 1 ? trans : T(-trans));
-    const T capacity = lsd_ratio * (p_.LSD_coast_magnitude ? mag : trans);
-    const T lsd = tanh(x[sx::w_df]) * vmax(T(p_.LSD_preload), capacity, k, 10.0);
     std::array<T, 4> load;
     for (int i = 0; i < 4; ++i) load[i] = (out.Fx[i] + out.Fz[i] * p_.c_rr) * out.R_eff[i];
+    const T w_ax_dot = (trans - load[2] - load[3] - brake[2] - brake[3]) / (I_rear + 2.0 * I_low);
+    const int lm = u.modes.lsd;
+    T lsd;
+    dx[sx::lsd_cap] = T(0.0);
+    if (p_.LSD_model == Params::LsdModel::legacy) {
+      out.guard[gx::lsd] = value(trans);
+      const T lsd_ratio = lm < 0 ? detail::select(trans, T(p_.LSD_lock_drive), T(p_.LSD_lock_coast), k, 100.0)
+                                 : T(lm == 1 ? p_.LSD_lock_drive : p_.LSD_lock_coast);
+      const T mag = lm < 0 ? T(vabs(trans, k, 100.0)) : T(lm == 1 ? trans : T(-trans));
+      const T capacity = lsd_ratio * (p_.LSD_coast_magnitude ? mag : trans);
+      lsd = tanh(x[sx::w_df]) * vmax(T(p_.LSD_preload), capacity, k, 10.0);
+      out.lsd_input = trans, out.lsd_limit = vabs(lsd, k, 10.0);
+    } else {
+      // stick_slip: the ramps see the crown-wheel torque (carrier: without the inertia reaction of the engine lumped
+      // onto the rear axle), the capacity follows it with a first-order lag (state lsd_cap) when a lag is set
+      const T input = p_.LSD_input_carrier ? T(trans - (I_rear - 2.0 * p_.I_wheel_rear) * w_ax_dot) : trans;
+      const T cap_in = p_.LSD_capacity_tau > 0.0 ? x[sx::lsd_cap] : input;
+      out.guard[gx::lsd] = value(cap_in);
+      const T lock = lm < 0 ? detail::select(cap_in, T(p_.LSD_lock_drive), T(p_.LSD_lock_coast), k, 100.0)
+                            : T(lm == 1 ? p_.LSD_lock_drive : p_.LSD_lock_coast);
+      // kinetic capacity per wheel (half the left-right difference), static friction inside the stick band
+      const T capacity = 0.5 * vmax(T(p_.LSD_preload), T(lock * vabs(cap_in, k, 100.0)), k, 10.0);
+      const double band = p_.LSD_stick_band;
+      const T w_abs = vabs(x[sx::w_df], k, 1e-2 * band);
+      const T sliding = vclamp(T((w_abs - band) / band), 0.0, 1.0, k, 1e-2);
+      const T limit = capacity * (p_.LSD_static_ratio + (1.0 - p_.LSD_static_ratio) * sliding);
+      // stick torque: drives w_df to zero with the stick time constant through the differential's equation,
+      // saturated at the limit (Coulomb friction); clearly sliding, it never drives the relative motion
+      const T inertia = p_.I_wheel_rear + I_low;
+      const T stick = inertia * x[sx::w_df] / p_.LSD_stick_tau - 0.5 * (load[2] + brake[2] - load[3] - brake[3]);
+      T torque = vmin(vmax(stick, T(-limit), k, 10.0), limit, k, 10.0);
+      const T fade = vmax(T(0.0), T(1.0 - vmax(T(w_abs - band), T(0.0), k, 1e-2 * band) / band), k, 1e-2);
+      torque = detail::select(T(-torque * x[sx::w_df]), T(torque * fade), torque, k, 1.0);
+      lsd = torque;
+      out.lsd_input = input, out.lsd_limit = limit;
+      if (p_.LSD_capacity_tau > 0.0) {
+        // build-up with the capacity time constant, release (|input| falling or a sign change) with its own
+        const T lagged = x[sx::lsd_cap];
+        const bool releasing = std::abs(value(input)) < std::abs(value(lagged)) || value(input) * value(lagged) < 0.0;
+        dx[sx::lsd_cap] = (input - lagged) / (releasing ? p_.LSD_release_tau : p_.LSD_capacity_tau);
+      }
+    }
+    out.lsd_torque = lsd;
     dx[sx::w_fl] = (-load[0] - brake[0]) / (p_.I_wheel_front + I_low);
     dx[sx::w_fr] = (-load[1] - brake[1]) / (p_.I_wheel_front + I_low);
-    dx[sx::w_ax] = (trans - load[2] - load[3] - brake[2] - brake[3]) / (I_rear + 2.0 * I_low);
+    dx[sx::w_ax] = w_ax_dot;
     dx[sx::w_df] = (-2.0 * lsd - load[2] - brake[2] + load[3] + brake[3]) / (2.0 * (p_.I_wheel_rear + I_low));
     if (!k.smooth) {
       for (int i = sx::w_fl; i <= sx::w_ax; ++i)

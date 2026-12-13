@@ -202,7 +202,7 @@ inline T vcopysign(const T & m, const T & s, const Kinks & k, double scale = 1.0
 }
 
 /// Parameters by name (the simulator's composed parameters, export of its parameter manager): 'name value' lines,
-/// arrays as name.n / name.<i>.
+/// arrays as name.n / name.<i>, string parameters as '# name = value' lines.
 class ParamMap
 {
 public:
@@ -219,6 +219,12 @@ public:
     return it == v_.end() ? fallback : it->second;
   }
   bool has(const std::string & name) const { return v_.count(name) > 0; }
+  const std::string & str(const std::string & name) const
+  {
+    const auto it = s_.find(name);
+    if (it == s_.end()) throw std::invalid_argument("flagship_ad: missing string parameter " + name);
+    return it->second;
+  }
   std::vector<double> vec(const std::string & name) const
   {
     const int n = static_cast<int>(get(name + ".n"));
@@ -230,6 +236,7 @@ public:
 
 private:
   std::map<std::string, double> v_;
+  std::map<std::string, std::string> s_;
 };
 
 inline ParamMap ParamMap::load(const std::string & path)
@@ -239,7 +246,15 @@ inline ParamMap ParamMap::load(const std::string & path)
   ParamMap m;
   std::string line;
   while (std::getline(in, line)) {
-    if (line.empty() || line[0] == '#') continue;
+    if (line.empty()) continue;
+    if (line[0] == '#') {
+      // '# name = value': a string parameter
+      const auto eq = line.find(" = ");
+      std::istringstream ls(line.substr(1, eq == std::string::npos ? 0 : eq - 1));
+      std::string k;
+      if (eq != std::string::npos && (ls >> k)) m.s_[k] = line.substr(eq + 3);
+      continue;
+    }
     std::istringstream ls(line);
     std::string k;
     double x;

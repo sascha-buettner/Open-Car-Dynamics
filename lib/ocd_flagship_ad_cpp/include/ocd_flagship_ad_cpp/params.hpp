@@ -116,6 +116,12 @@ struct Params
   double I_engine, I_wheel_front, I_wheel_rear, transmission_ratio, drivetrain_efficiency, LSD_lock_drive,
     LSD_lock_coast, LSD_preload;
   bool LSD_coast_magnitude;
+  // limited-slip differential model: legacy (tanh law, per-wheel lock ratios) or stick_slip (setup-sheet convention:
+  // the left-right difference limited to max(preload, lock x |ramp input torque|), static friction inside the stick
+  // band, a numerical stick time constant and a first-order capacity build-up / release lag of the ramp torque)
+  enum class LsdModel { legacy, stick_slip } LSD_model;
+  bool LSD_input_carrier;  // ramp input: the crown-wheel torque without the engine's inertia reaction (else transmission)
+  double LSD_static_ratio, LSD_stick_band, LSD_stick_tau, LSD_capacity_tau, LSD_release_tau;
   double T_engine_torque, T_omega_engine_decoupled, gear_pt2_omega, gear_pt2_damping;
   double clutch_engagement_start, clutch_slope, engine_decoupled_max_omega, engine_decoupled_scale_max_omega,
     engine_decoupled_torque_scale;
@@ -331,7 +337,35 @@ inline Params Params::load(const ParamMap & m)
   p.I_wheel_rear = m.get(dt + "I_wheel_rear_kgm2"), p.transmission_ratio = m.get(dt + "transmission_ratio");
   p.drivetrain_efficiency = m.get(dt + "drivetrain_efficiency");
   p.LSD_lock_drive = m.get(dt + "LSD_lock_drive"), p.LSD_lock_coast = m.get(dt + "LSD_lock_coast");
-  p.LSD_preload = m.get(dt + "LSD_preload"), p.LSD_coast_magnitude = m.get(dt + "LSD_coast_torque_magnitude") > 0.5;
+  p.LSD_preload = m.get(dt + "LSD_preload");
+  {
+    const std::string & model = m.str(dt + "LSD_model");
+    if (model == "legacy") {
+      p.LSD_model = Params::LsdModel::legacy;
+      p.LSD_coast_magnitude = m.get(dt + "LSD_coast_torque_magnitude") > 0.5;
+      p.LSD_input_carrier = false;
+      p.LSD_static_ratio = 1.0, p.LSD_stick_band = 1.0, p.LSD_stick_tau = 1.0;  // unused by the legacy law
+      p.LSD_capacity_tau = 0.0, p.LSD_release_tau = 0.0;
+    } else if (model == "stick_slip") {
+      p.LSD_model = Params::LsdModel::stick_slip;
+      p.LSD_coast_magnitude = false;  // unused: the stick-slip capacity uses |input torque|
+      const std::string & input = m.str(dt + "LSD_input_torque");
+      if (input != "carrier" && input != "transmission")
+        throw std::invalid_argument("flagship_ad: drivetrain.LSD_input_torque " + input);
+      p.LSD_input_carrier = input == "carrier";
+      p.LSD_static_ratio = m.get(dt + "LSD_static_ratio"), p.LSD_stick_band = m.get(dt + "LSD_stick_band_radps");
+      p.LSD_stick_tau = m.get(dt + "LSD_stick_time_constant_s");
+      p.LSD_capacity_tau = m.get(dt + "LSD_capacity_time_constant_s");
+      p.LSD_release_tau = m.get(dt + "LSD_capacity_release_time_constant_s");
+      if (!(p.LSD_preload >= 0.0) || !(p.LSD_lock_drive >= 0.0) || !(p.LSD_lock_coast >= 0.0) ||
+          !(p.LSD_static_ratio >= 1.0) || !(p.LSD_stick_band > 0.0) || !(p.LSD_stick_tau > 0.0) ||
+          !(p.LSD_capacity_tau >= 0.0) || p.LSD_release_tau == 0.0 || !std::isfinite(p.LSD_release_tau))
+        throw std::invalid_argument("flagship_ad: invalid stick_slip LSD parameters");
+      if (p.LSD_release_tau < 0.0) p.LSD_release_tau = p.LSD_capacity_tau;  // < 0: as the build-up
+    } else {
+      throw std::invalid_argument("flagship_ad: drivetrain.LSD_model " + model);
+    }
+  }
   p.T_engine_torque = m.get(dt + "T_PT1_Engine_Torque");
   p.T_omega_engine_decoupled = m.get(dt + "T_PT1_omega_engine_decoupled");
   p.gear_pt2_omega = m.get(dt + "gear_shift_pt2.omega_radps"), p.gear_pt2_damping = m.get(dt + "gear_shift_pt2.damping");
