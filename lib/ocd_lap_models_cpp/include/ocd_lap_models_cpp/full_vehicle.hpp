@@ -221,6 +221,16 @@ struct FullVehicleParams
   SmoothTable1D r_scale;  // dynamic rolling radius scale over vx
   bool has_r_scale{false};
   double lsd_preload{kUnset}, lsd_lock_drive{kUnset}, lsd_lock_coast{kUnset};
+  // LSD model (vehicle file key lsd.model): 0 = legacy (per-wheel capacity max(preload, lock |T|), tanh of the
+  // differential speed), 1 = stick-slip ramp differential in the setup-sheet convention (the left-right torque
+  // difference limited to max(preload, lock |T_ramp|), lock = drive / coast by the sign of the ramp torque, static /
+  // kinetic friction ratio over the stick band, the ramp torque that sets the capacity lagged by the clutch-pack
+  // build-up / release time constants; Lsd::kStickSlip). Ramp torque: transmission or carrier (without the engine
+  // inertia reaction of the lumped rear axle).
+  int lsd_model{0};
+  double lsd_static_ratio{kUnset}, lsd_stick_band{kUnset};
+  double lsd_capacity_tau{kUnset}, lsd_capacity_release_tau{kUnset};
+  bool lsd_input_carrier{false};
   double brake_Nm_per_bar{kUnset};  // per wheel: bore area x pad lever x friction (hot)
   double p_max_bar{kUnset};
   double throttle_min{kUnset}, throttle_max{kUnset};  // the actual throttle range (actuator floor, command 1)
@@ -239,11 +249,11 @@ struct FullVehicleParams
 
 /// Full vehicle in the curvilinear frame (s the independent variable) with the simulator's actual inputs:
 ///
-///   x = (vx, vy, r, n, xi, delta, vw_FL, vw_FR, vw_ax, vw_df, s1, sp, core, def, thr, p_1..nb)
+///   x = (vx, vy, r, n, xi, delta, vw_FL, vw_FR, vw_ax, vw_df, s1, sp, core, def, thr, p_1..nb[, lsd_T])
 ///       body velocities, yaw rate, lateral offset, heading to the centre line, steering angle; wheel speeds as
 ///       circumferential speeds omega r (front wheels, rear axle mean, rear differential half difference); turbo
 ///       spool states s1 -> sp -> core and plenum deficit [bar]; actual throttle; brake pressure(s) [100 bar] (one
-///       with the static bias or one per wheel)
+///       with the static bias or one per wheel); Lsd::kStickSlip: the lagged LSD ramp torque [kNm]
 ///   u = (steer_rate, throttle_rate, p_rate_1..nb, ax_lt, ay_lt)
 ///       rates of the steering, throttle and pressures (free, priced in the objective); the specific forces of the
 ///       quasi-static load transfer (algebraic, rows tie them to the forces)
@@ -254,15 +264,21 @@ struct FullVehicleParams
 /// excess. Engine torque from the identified maps at the rear axle through the gear of a schedule over s (ratio
 /// blended over shift_width_m), turbo spool / pressure lags and the plenum deficit as states, LSD (preload, drive /
 /// coast locking) between the rear wheels, brake torque per wheel from the pressures (hot friction).
-template <Braking B = Braking::kStaticBias>
+/// LSD of FullVehicle: the legacy friction law or the stick-slip ramp differential with the capacity lag (one more
+/// state: the lagged ramp torque [kNm], last state).
+enum class Lsd { kLegacy, kStickSlip };
+
+template <Braking B = Braking::kStaticBias, Lsd D = Lsd::kLegacy>
 class FullVehicle
 {
 public:
   static constexpr bool kPerWheel = B == Braking::kPerWheel;
+  static constexpr bool kStickSlip = D == Lsd::kStickSlip;
   static constexpr int nb = kPerWheel ? 4 : 1;
   static constexpr int kVx = 0, kVy = 1, kR = 2, kN = 3, kXi = 4, kDelta = 5, kVwFL = 6, kVwFR = 7, kVwAx = 8,
                        kVwDf = 9, kS1 = 10, kSp = 11, kCore = 12, kDef = 13, kThr = 14, kP = 15;
-  static constexpr int nx = 15 + nb;
+  static constexpr int kLsd = 15 + nb;  // kStickSlip: lagged ramp torque [kNm]
+  static constexpr int nx = 15 + nb + (kStickSlip ? 1 : 0);
   static constexpr int kSteerRate = 0, kThrRate = 1, kPRate = 2, kAxLt = 2 + nb, kAyLt = 3 + nb;
   static constexpr int nu = 4 + nb;
   static constexpr int nz = nx + nu;
@@ -328,6 +344,7 @@ public:
       for (auto w : wheels) c.push_back(std::string("p_") + w);
     else
       c.push_back("p");
+    if constexpr (kStickSlip) c.push_back("lsd_T");
     c.push_back("steer_rate"), c.push_back("thr_rate");
     if constexpr (kPerWheel)
       for (auto w : wheels) c.push_back(std::string("p_rate_") + w);
@@ -348,6 +365,7 @@ public:
     set(kS1, -0.6, 3.0), set(kSp, -0.6, 3.0), set(kCore, -0.6, 3.0), set(kDef, -2.0, 2.0);
     set(kThr, p_.throttle_min, p_.throttle_max);
     for (int i = 0; i < nb; ++i) set(kP + i, 0.0, p_.p_max_bar / 100.0);
+    if constexpr (kStickSlip) set(kLsd, -20.0, 20.0);
     set(nx + kSteerRate, -q.delta_rate_max, q.delta_rate_max), set(nx + kThrRate, -50.0, 50.0);
     for (int i = 0; i < nb; ++i) set(nx + kPRate + i, -p_.p_rate_fall_bar_s / 100.0, p_.p_rate_rise_bar_s / 100.0);
     set(nx + kAxLt, -60.0, 60.0), set(nx + kAyLt, -70.0, 70.0);
@@ -497,10 +515,6 @@ public:
     }
     target = target * (1.0 - cut_b);
     const T T_trans = T_eng * i_tot * P.efficiency;
-    const T lock = P.lsd_lock_coast + (P.lsd_lock_drive - P.lsd_lock_coast) * sstep(T_trans, 20.0);
-    const T cap = smax(T(lock * sabs(T_trans, 1.0)), T(P.lsd_preload), 10.0);
-    const T M_lsd = tanh(x[kVwDf] / P.r_r) * cap;
-
     T p_w[4];
     if constexpr (kPerWheel) {
       for (int i = 0; i < 4; ++i) p_w[i] = 100.0 * x[kP + i];
@@ -514,6 +528,28 @@ public:
       T_brake[i] = P.brake_Nm_per_bar * p_w[i] * tanh(vw[i] / 0.5);
     }
     const double I_rear = 2.0 * P.I_wheel_r + i_tot * i_tot * P.I_engine;
+    T M_lsd, T_ramp;
+    if constexpr (kStickSlip) {
+      // ramp torque; carrier: without the engine inertia reaction (the engine is lumped onto the rear axle)
+      T_ramp = T_trans;
+      if (P.lsd_input_carrier) {
+        const T w_dot = (T_trans - T_load[2] - T_load[3] - T_brake[2] - T_brake[3]) / I_rear;
+        T_ramp = T_trans - i_tot * i_tot * P.I_engine * w_dot;
+      }
+      const T T_cap = 1000.0 * x[kLsd];  // lagged ramp torque (capacity)
+      const T lock = P.lsd_lock_coast + (P.lsd_lock_drive - P.lsd_lock_coast) * sstep(T_cap, 20.0);
+      const T cap = 0.5 * smax(T(lock * sabs(T_cap, 1.0)), T(P.lsd_preload), 10.0);  // per wheel
+      const T w_df = x[kVwDf] / P.r_r;                                               // differential speed
+      const T sliding = sclamp(T((sabs(w_df, 1e-3) - P.lsd_stick_band) / P.lsd_stick_band), 0.0, 1.0, 0.02);
+      const T limit = cap * (P.lsd_static_ratio + (1.0 - P.lsd_static_ratio) * sliding);
+      M_lsd = tanh(w_df) * limit;
+    } else {
+      const T lock = P.lsd_lock_coast + (P.lsd_lock_drive - P.lsd_lock_coast) * sstep(T_trans, 20.0);
+      const T cap = smax(T(lock * sabs(T_trans, 1.0)), T(P.lsd_preload), 10.0);
+      M_lsd = tanh(x[kVwDf] / P.r_r) * cap;
+      T_ramp = T_trans;
+    }
+    (void)T_ramp;
 
     T xd[nx];
     xd[kVx] = Fx_sum / q0.m + gx + vy * r;
@@ -545,6 +581,14 @@ public:
     xd[kDef] = -x[kDef] / E.tau_deficit - E.plenum_gain_kPa * demand_dot * (smax(boost, T(E.pressure_min_kPa), 1.0) + 100.0) / 1e4;
     xd[kThr] = u[kThrRate];
     for (int i = 0; i < nb; ++i) xd[kP + i] = u[kPRate + i];
+    if constexpr (kStickSlip) {
+      // capacity lag: build-up time constant, the release one while the ramp torque falls in magnitude or changes
+      // sign (smooth switch)
+      const T lag = x[kLsd], target = T_ramp / 1000.0;
+      const T rel = smax(sstep(T(sabs(lag, 1e-3) - sabs(target, 1e-3)), 0.01), sstep(T(-lag * target), 1e-3), 0.01);
+      const T tau = P.lsd_capacity_tau + (P.lsd_capacity_release_tau - P.lsd_capacity_tau) * sclamp(rel, 0.0, 1.0, 0.01);
+      xd[kLsd] = (target - lag) / tau;
+    }
     for (int i = 0; i < nx; ++i) dx[i] = xd[i] * inv_s_dot;
 
     T reg = q0.w_steer_rate * u[kSteerRate] * u[kSteerRate] + P.w_throttle_rate * u[kThrRate] * u[kThrRate] +
@@ -679,6 +723,17 @@ inline FullVehicleParams FullVehicleParams::from_map(const std::map<std::string,
   }
   p.lsd_preload = get("lsd.preload"), p.lsd_lock_drive = get("lsd.lock_drive");
   p.lsd_lock_coast = get("lsd.lock_coast");
+  p.lsd_model = static_cast<int>(opt("lsd.model", 0.0));
+  if (p.lsd_model == 1) {
+    p.lsd_static_ratio = get("lsd.static_ratio"), p.lsd_stick_band = get("lsd.stick_band_radps");
+    p.lsd_capacity_tau = get("lsd.capacity_tau_s"), p.lsd_capacity_release_tau = get("lsd.capacity_release_tau_s");
+    p.lsd_input_carrier = get("lsd.input_carrier") > 0.5;
+    if (!(p.lsd_static_ratio >= 1.0) || !(p.lsd_stick_band > 0.0) || !(p.lsd_capacity_tau > 0.0) ||
+        !(p.lsd_capacity_release_tau > 0.0))
+      throw std::invalid_argument("lsd: static_ratio >= 1, stick_band_radps > 0 and capacity time constants > 0");
+  } else if (p.lsd_model != 0) {
+    throw std::invalid_argument("lsd.model must be 0 (legacy) or 1 (stick-slip)");
+  }
   p.brake_Nm_per_bar = get("brake_Nm_per_bar"), p.p_max_bar = get("p_max_bar");
   p.throttle_min = get("throttle_min"), p.throttle_max = get("throttle_max");
   p.w_slip = opt("w_slip", p.w_slip), p.slip_frac = opt("slip_frac", p.slip_frac);
