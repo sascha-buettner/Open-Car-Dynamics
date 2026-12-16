@@ -5,8 +5,8 @@
 
 #ifdef OCD_STEP_TIMING
 #include <chrono>
-#include <cstdint>
 #endif
+#include <cstdint>
 #include <eigen3/Eigen/Dense>
 #include <functional>
 #include <map>
@@ -39,6 +39,7 @@ class VehicleModel : public auxiliary::conditional_compilation::SaHelperVehicleM
 {
 private:
   double integration_time_s_{0.};
+  std::uint64_t rejected_radial_partitions_{0};
   bool state_input_recording_{false};
 #ifdef OCD_STEP_TIMING
   struct StepTiming
@@ -90,6 +91,14 @@ private:
   // aliasing for simplification
   using state_vector_t = Eigen::Matrix<double, LEN_STATE_VECTOR, 1>;
   using double_per_wheel_t = tam::types::common::DataPerWheel<double>;
+
+protected:
+  virtual double_per_wheel_t chassis_steering_angles(const double_per_wheel_t & angles) const
+  {
+    return angles;
+  }
+
+public:
 
   // region input and outputs
   tam::pmg::ParamValueManager::SharedPtr param_manager_;
